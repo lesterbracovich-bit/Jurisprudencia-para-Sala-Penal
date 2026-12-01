@@ -45,10 +45,10 @@ PROVIDER_COOLDOWN_SECONDS = 600.0
 
 # Modelos Gemini en orden de preferencia (Google AI Studio - prioriza calidad en tier gratuito)
 PREFERRED_GEMINI_MODELS = [
-    "gemini-4-hydrogen",       # Mayor capacidad de pensamiento, análisis jurídico y precisión gratuita
-    "gemini-3.8-flash",        # Respaldo de alta capacidad en serie 3.x
-    "gemini-3.6-flash",        # Respaldo confiable adicional
-    "gemini-3-flash-preview",  # Respaldo adicional serie 3 (sin variantes flash-lite)
+    "gemini-4-hydrogen",  # Mayor capacidad de pensamiento, análisis jurídico y precisión gratuita
+    "gemini-3.8-flash",   # Respaldo de alta capacidad en serie 3.x
+    "gemini-3.7-flash",   # Sucesor mejorado de 3.6 Flash en comprensión documental y razonamiento
+    "gemini-3.6-flash",   # Respaldo confiable adicional
 ]
 
 # Modelos gratuitos en OpenRouter ordenados por capacidad de razonamiento y comprensión jurídica
