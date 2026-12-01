@@ -517,7 +517,7 @@ class MultiProviderClient:
                 "HTTP-Referer": "https://github.com/tsj-jurisprudencia",
                 "X-Title": "Extractor Jurisprudencia TSJ",
             }
-            use_system_ssl = False
+            use_system_ssl = True
         elif provider == "nvidia":
             api_key = self.nvidia_keys[key_index]
             url = NVIDIA_CHAT_URL
@@ -600,7 +600,8 @@ class MultiProviderClient:
         """Valida una API key de OpenRouter usando GET /api/v1/key sin gastar cuota de inferencia."""
         api_key = self.openrouter_keys[key_index]
         try:
-            resp = self._http.get(
+            status_code, raw_body, _ = self._system_ssl_request(
+                "GET",
                 OPENROUTER_KEY_URL,
                 headers={"Authorization": f"Bearer {api_key}"},
                 timeout=15,
@@ -608,13 +609,13 @@ class MultiProviderClient:
         except Exception as exc:
             return True, f"no se pudo consultar /key ({_short_error(exc, 50)}); se deja en reserva"
 
-        if resp.status_code in (401, 403):
-            return False, f"clave inválida o rechazada (HTTP {resp.status_code})"
-        if resp.status_code >= 400:
-            return True, f"aviso HTTP {resp.status_code} al consultar /key; se deja en reserva"
+        if status_code in (401, 403):
+            return False, f"clave inválida o rechazada (HTTP {status_code})"
+        if status_code >= 400:
+            return True, f"aviso HTTP {status_code} al consultar /key; se deja en reserva"
 
         try:
-            data = (resp.json() or {}).get("data") or {}
+            data = (json.loads(raw_body) or {}).get("data") or {}
         except ValueError:
             return True, "clave válida"
 
