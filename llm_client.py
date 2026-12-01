@@ -35,42 +35,45 @@ OPENROUTER_KEY_URL = f"{OPENROUTER_BASE_URL}/key"
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 NVIDIA_CHAT_URL = f"{NVIDIA_BASE_URL}/chat/completions"
 NVIDIA_MODELS_URL = f"{NVIDIA_BASE_URL}/models"
-NVIDIA_STREAM_TIMEOUT_SECONDS = 75.0
+NVIDIA_STREAM_TIMEOUT_SECONDS = 120.0
+GEMINI_TIMEOUT_MS = 120_000
+DEFAULT_PROVIDER_ORDER = ("gemini", "openrouter", "nvidia")
+SLOW_RESPONSE_SECONDS = 90.0
+VERY_SLOW_RESPONSE_SECONDS = 135.0
+SLOT_COOLDOWN_SECONDS = 300.0
+PROVIDER_COOLDOWN_SECONDS = 600.0
 
-# Modelos Gemini en orden de preferencia (Google AI Studio)
+# Modelos Gemini en orden de preferencia (Google AI Studio - prioriza calidad en tier gratuito)
 PREFERRED_GEMINI_MODELS = [
-    "gemini-3.8-flash",       # Modelo principal (rápido, ágil y de alta cuota)
-    "gemini-4-hydrogen",      # Modelo de respaldo (alta capacidad de análisis y precisión)
-    "gemini-3.6-flash",       # Respaldo confiable adicional
-    "gemini-3.5-flash-lite",  # Respaldo liviano
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-1.5-flash",
-    "gemini-4-argon",
-    "gemini-4-neon",
+    "gemini-4-hydrogen",       # Mayor capacidad de pensamiento, análisis jurídico y precisión gratuita
+    "gemini-3.8-flash",        # Respaldo de alta capacidad en serie 3.x
+    "gemini-3.6-flash",        # Respaldo confiable adicional
+    "gemini-3-flash-preview",  # Respaldo adicional serie 3 (sin variantes flash-lite)
 ]
 
-# Modelos gratuitos en OpenRouter adecuados para análisis jurídico en español + JSON
+# Modelos gratuitos en OpenRouter ordenados por capacidad de razonamiento y comprensión jurídica
 PREFERRED_OPENROUTER_MODELS = [
-    "google/gemma-4-31b-it:free",
-    "google/gemma-4-26b-a4b-it:free",
-    "baidu/ernie-5.5-flash-preview:free",
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "nvidia/nemotron-3.5-super-vl:free",
-    "inclusionai/ling-3.2-flash:free",
-    "openrouter/free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",           # 550B (55B activos), razonamiento avanzado y contexto 1M
+    "nvidia/nemotron-3.5-super-vl:free",                # 120B (12B activos), razonamiento por defecto y contexto 1M
+    "google/gemma-4-31b-it:free",                       # 31B denso con Thinking Mode y sólido español (262K)
+    "baidu/ernie-5.5-flash-preview:free",               # 280B (14B activos), razonamiento interno forzado (1M)
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",  # 30B (3B activos) dedicado a razonamiento
+    "google/gemma-4-26b-a4b-it:free",                   # 26B (3.8B activos), respaldo veloz competente
+    "nvidia/nemotron-3.5-lightning:free",               # 30B (3B activos), respaldo rápido ligero
+    "openrouter/free",                                  # Enrutador dinámico de último recurso
 ]
 
-# Modelos en NVIDIA NIM (build.nvidia.com) adecuados para análisis jurídico en español + JSON
+# Modelos en NVIDIA NIM (build.nvidia.com) ordenados por capacidad de pensamiento y análisis jurídico
 PREFERRED_NVIDIA_MODELS = [
-    "nvidia/nemotron-3-ultra-550b-a55b",
-    "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "z-ai/glm-5.3-flash",
-    "minimaxai/minimax-m3.1-flash",
-    "google/gemma-3-12b-it",
-    "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "moonshotai/kimi-k3.1-pro",
-    "mistralai/mistral-large-4-1t-a52b",
+    "mistralai/mistral-large-4-1t-a52b",          # ~1T (52B activos), destacado en razonamiento legal y español
+    "moonshotai/kimi-k3.1-pro",                   # ~2.8T (104B activos), razonamiento profundo de frontera
+    "nvidia/nemotron-3-ultra-550b-a55b",          # 550B (55B activos), análisis complejo en contexto largo
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",     # 120B (12B activos), razonamiento documental
+    "z-ai/glm-5.3-flash",                         # 320B (18B activos), sólido respaldo MoE de gran escala
+    "minimaxai/minimax-m3.1-flash",               # Respaldo MoE competente
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",  # 30B (3B activos) dedicado a razonamiento
+    "nvidia/nemotron-3.5-lightning-30b-a3b",      # 30B (3B activos), respaldo rápido
+    "google/gemma-3-12b-it",                      # 12B denso de último respaldo
 ]
 
 PLACEHOLDER_KEYS = {
@@ -110,13 +113,28 @@ class ModelSlot:
     verified: bool = False
     exhausted: bool = False
     consecutive_busy: int = 0
+    consecutive_slow: int = 0
     demoted: bool = False
+    cooldown_until: float = 0.0
 
     @property
     def display_name(self) -> str:
         prefix = f"{self.provider}:" if self.provider in ("openrouter", "nvidia") else ""
         suffix = f" [{self.key_label}]" if self.key_index > 0 else ""
         return f"{prefix}{self.model}{suffix}"
+
+
+def _parse_provider_order(raw_order: Optional[str]) -> tuple[str, ...]:
+    """Normaliza el orden de proveedores asegurando que los tres queden incluidos."""
+    ordered: list[str] = []
+    if raw_order:
+        for item in re.split(r"[,;\s]+", raw_order.strip().lower()):
+            if item in DEFAULT_PROVIDER_ORDER and item not in ordered:
+                ordered.append(item)
+    for item in DEFAULT_PROVIDER_ORDER:
+        if item not in ordered:
+            ordered.append(item)
+    return tuple(ordered)
 
 
 def collect_api_keys(primary_var: str, extra_vars: tuple[str, ...] = (), inline_default: str = "") -> list[str]:
@@ -324,6 +342,7 @@ class MultiProviderClient:
         openrouter_models: Optional[list[str]] = None,
         nvidia_models: Optional[list[str]] = None,
         timeout_ms: Optional[int] = 180000,
+        provider_order: Optional[tuple[str, ...] | list[str]] = None,
     ):
         self.gemini_keys = gemini_keys
         self.openrouter_keys = openrouter_keys
@@ -331,6 +350,9 @@ class MultiProviderClient:
         self.gemini_models = list(gemini_models or PREFERRED_GEMINI_MODELS)
         self.openrouter_models = list(openrouter_models or PREFERRED_OPENROUTER_MODELS)
         self.nvidia_models = list(nvidia_models or PREFERRED_NVIDIA_MODELS)
+        self.provider_order = _parse_provider_order(
+            ",".join(provider_order) if provider_order else None
+        )
         self.timeout_seconds = (timeout_ms / 1000.0) if timeout_ms else 180.0
         self.gemini_clients: list[Any] = []
         self.slots: list[ModelSlot] = []
@@ -339,14 +361,22 @@ class MultiProviderClient:
         self._http = requests.Session()
         self._ssl_ctx = ssl.create_default_context()
         self._usage_stats: dict[tuple[str, int, str], dict[str, int]] = {}
+        self._provider_cooldown_until: dict[str, float] = {}
+        self._provider_slow_streak: dict[str, int] = {}
 
+        gemini_timeout_ms = min(timeout_ms, GEMINI_TIMEOUT_MS) if timeout_ms else GEMINI_TIMEOUT_MS
         for key in self.gemini_keys:
             if genai is None:
                 raise ImportError("Falta la librería 'google-genai'. Instálala con: pip install google-genai")
-            kwargs: dict[str, Any] = {"api_key": key}
-            if timeout_ms:
-                kwargs["http_options"] = {"timeout": timeout_ms}
-            self.gemini_clients.append(genai.Client(**kwargs))
+            # Desactivar reintentos internos del SDK (5 intentos ocultos) para conmutar rápido entre modelos/APIs
+            http_opts: dict[str, Any] = {
+                "timeout": gemini_timeout_ms,
+                "retry_options": {"attempts": 1},
+            }
+            try:
+                self.gemini_clients.append(genai.Client(api_key=key, http_options=http_opts))
+            except TypeError:
+                self.gemini_clients.append(genai.Client(api_key=key, http_options={"timeout": gemini_timeout_ms}))
 
     def _record_usage(self, provider: str, key_index: int, model: str, is_probe: bool, ok: bool) -> None:
         key = (provider, key_index, model)
@@ -506,8 +536,8 @@ class MultiProviderClient:
             "temperature": 0.1,
             "max_tokens": 2048 if is_probe else 8192,
         }
-        if is_probe and provider == "openrouter":
-            payload["reasoning"] = {"effort": "low"}
+        if provider == "openrouter":
+            payload["reasoning"] = {"effort": "low" if is_probe else "high"}
         if is_nvidia_stream:
             payload["stream"] = True
 
@@ -529,8 +559,11 @@ class MultiProviderClient:
             status_code, raw_body, resp_headers = _send(payload)
             if status_code >= 400:
                 err_msg = self._extract_openai_error(status_code, raw_body)
-                if is_probe and status_code == 400 and "reasoning" in err_msg.lower() and "reasoning" in payload:
-                    payload.pop("reasoning", None)
+                if (
+                    status_code == 400
+                    and ("reasoning" in err_msg.lower() or "effort" in err_msg.lower())
+                    and payload.pop("reasoning", None) is not None
+                ):
                     status_code, raw_body, resp_headers = _send(payload)
                 elif status_code == 400 and "stream" in err_msg.lower() and payload.pop("stream", None):
                     status_code, raw_body, resp_headers = _send(payload)
@@ -621,6 +654,8 @@ class MultiProviderClient:
     def _probe_gemini_key(self, key_index: int) -> list[ModelSlot]:
         label = f"Gemini #{key_index + 1}"
         found: list[ModelSlot] = []
+        skipped_models: set[str] = set()
+        key_rejected = False
         for model_name in self.gemini_models:
             tag = f"{model_name}" if key_index == 0 else f"{model_name} [{label}]"
             print(f"  Probando modelo: {tag} ...", end=" ", flush=True)
@@ -635,13 +670,60 @@ class MultiProviderClient:
                     break
             else:
                 print(f"✘ ({err})", flush=True)
+                skipped_models.add(model_name)
+                low_err = err.lower()
+                if any(
+                    k in low_err
+                    for k in (
+                        "401",
+                        "403",
+                        "api_key_invalid",
+                        "api key not valid",
+                        "permission_denied",
+                        "unauthorized",
+                    )
+                ):
+                    key_rejected = True
+                    break
+
+        if key_rejected:
+            return []
 
         if found:
-            return found
+            probed_names = {s.model for s in found} | skipped_models
+            extra_slots = [
+                ModelSlot("gemini", m, key_index, label, verified=False)
+                for m in self.gemini_models
+                if m not in probed_names
+            ]
+            if extra_slots:
+                print(
+                    f"  ➕ {label}: +{len(extra_slots)} modelo(s) Gemini adicionales en reserva",
+                    flush=True,
+                )
+            return found + extra_slots
 
         # Búsqueda dinámica en la cuenta si ningún modelo preferido de Gemini respondió
         print(f"\n  Buscando modelos Gemini dinámicamente en {label}...", flush=True)
-        skip_tokens = ("embedding", "tts", "audio", "image", "robotics", "veo", "lyria", "aqa")
+        skip_tokens = (
+            "embedding",
+            "tts",
+            "audio",
+            "image",
+            "robotics",
+            "veo",
+            "lyria",
+            "aqa",
+            "flash-lite",
+            "-lite",
+            "gemini-3.5",
+            "gemini-2.5",
+            "gemini-2.0",
+            "gemini-1.5",
+            "argon",
+            "neon",
+            "carbon",
+        )
         try:
             checked = 0
             for m in self.gemini_clients[key_index].models.list():
@@ -706,28 +788,23 @@ class MultiProviderClient:
                     slot.exhausted = True
         return verified + [s for s in remaining if not s.exhausted]
 
-    def select_models(self) -> tuple[str, str]:
-        """
-        Verifica los modelos disponibles en Gemini y prepara OpenRouter + NVIDIA NIM
-        como respaldo escalonado (sin gastar peticiones de reserva si ya hay capa previa).
-        """
-        self.slots = []
-        gemini_verified: list[ModelSlot] = []
-
-        # 1) Probar claves de Gemini
+    def _prepare_gemini_slots(self, probe: bool) -> list[ModelSlot]:
+        slots: list[ModelSlot] = []
+        has_verified = False
         for idx in range(len(self.gemini_keys)):
-            if gemini_verified:
+            if not probe or has_verified:
                 label = f"Gemini #{idx + 1}"
                 for m in self.gemini_models:
-                    self.slots.append(ModelSlot("gemini", m, idx, label, verified=False))
+                    slots.append(ModelSlot("gemini", m, idx, label, verified=False))
                 continue
-
             found = self._probe_gemini_key(idx)
-            gemini_verified.extend(found)
-            self.slots.extend(found)
+            if any(s.verified for s in found):
+                has_verified = True
+            slots.extend(found)
+        return slots
 
-        # 2) Validar claves de OpenRouter (/key) y preparar su cola de modelos
-        openrouter_slots: list[ModelSlot] = []
+    def _prepare_openrouter_slots(self, probe: bool) -> list[ModelSlot]:
+        slots: list[ModelSlot] = []
         for idx in range(len(self.openrouter_keys)):
             label = f"OpenRouter #{idx + 1}"
             valid, summary = self._validate_openrouter_key(idx)
@@ -736,7 +813,7 @@ class MultiProviderClient:
             if not valid:
                 continue
             for m in self.openrouter_models:
-                openrouter_slots.append(
+                slots.append(
                     ModelSlot(
                         provider="openrouter",
                         model=m,
@@ -746,49 +823,67 @@ class MultiProviderClient:
                         verified=False,
                     )
                 )
+        if probe and slots:
+            slots = self._probe_openai_provider_slots("OpenRouter", "openrouter", slots)
+        return slots
 
-        if not gemini_verified and openrouter_slots:
-            openrouter_slots = self._probe_openai_provider_slots("OpenRouter", "openrouter", openrouter_slots)
-
-        self.slots.extend(openrouter_slots)
-        has_active_prior = bool(gemini_verified or any(s.verified for s in openrouter_slots))
-
-        # 3) Preparar claves de NVIDIA NIM como 3ra capa
-        nvidia_slots: list[ModelSlot] = []
-        if self.nvidia_keys:
-            catalog = self._fetch_nvidia_catalog()
-            modelos_nv = [m for m in self.nvidia_models if not catalog or m in catalog]
-            if not modelos_nv:
-                modelos_nv = list(self.nvidia_models)
-            for idx in range(len(self.nvidia_keys)):
-                label = f"NVIDIA #{idx + 1}"
-                print(
-                    f"  🔑 NVIDIA NIM #{idx + 1}: clave en reserva ({len(modelos_nv)} modelo(s) listos)",
-                    flush=True,
-                )
-                for m in modelos_nv:
-                    nvidia_slots.append(
-                        ModelSlot(
-                            provider="nvidia",
-                            model=m,
-                            key_index=idx,
-                            key_label=label,
-                            verified=False,
-                        )
+    def _prepare_nvidia_slots(self, probe: bool) -> list[ModelSlot]:
+        slots: list[ModelSlot] = []
+        if not self.nvidia_keys:
+            return slots
+        catalog = self._fetch_nvidia_catalog()
+        modelos_nv = [m for m in self.nvidia_models if not catalog or m in catalog]
+        if not modelos_nv:
+            modelos_nv = list(self.nvidia_models)
+        for idx in range(len(self.nvidia_keys)):
+            label = f"NVIDIA #{idx + 1}"
+            print(
+                f"  🔑 NVIDIA NIM #{idx + 1}: clave en reserva ({len(modelos_nv)} modelo(s) listos)",
+                flush=True,
+            )
+            for m in modelos_nv:
+                slots.append(
+                    ModelSlot(
+                        provider="nvidia",
+                        model=m,
+                        key_index=idx,
+                        key_label=label,
+                        verified=False,
                     )
+                )
+        if probe and slots:
+            slots = self._probe_openai_provider_slots("NVIDIA NIM", "nvidia", slots)
+        return slots
 
-            if not has_active_prior and nvidia_slots:
-                nvidia_slots = self._probe_openai_provider_slots("NVIDIA NIM", "nvidia", nvidia_slots)
+    def select_models(self) -> tuple[str, str]:
+        """
+        Verifica los modelos disponibles según el orden de proveedores configurado
+        y prepara los respaldos escalonados sin gastar peticiones de reserva si ya hay capa previa.
+        """
+        self.slots = []
+        self._provider_cooldown_until.clear()
+        self._provider_slow_streak.clear()
+        has_verified_prior = False
 
-        self.slots.extend(nvidia_slots)
+        builders = {
+            "gemini": self._prepare_gemini_slots,
+            "openrouter": self._prepare_openrouter_slots,
+            "nvidia": self._prepare_nvidia_slots,
+        }
+        for provider in self.provider_order:
+            prepared = builders[provider](not has_verified_prior)
+            self.slots.extend(prepared)
+            if any(s.verified and not s.exhausted for s in prepared):
+                has_verified_prior = True
+
         active = self.active_slots()
 
         if not active:
             print("\n❌ No se encontró ningún modelo disponible (Gemini, OpenRouter ni NVIDIA NIM).")
             sys.exit(1)
 
-        if not gemini_verified and not any(s.verified for s in active):
-            print("\n❌ No se pudo verificar ningún modelo operativo en los proveedores de respaldo.")
+        if not any(s.verified for s in active):
+            print("\n❌ No se pudo verificar ningún modelo operativo en los proveedores configurados.")
             sys.exit(1)
 
         self.primary_label = active[0].display_name
@@ -805,6 +900,9 @@ class MultiProviderClient:
         first = slots[0].display_name
         extra = len(slots) - 1
         return f"{first} (+ {extra} modelo(s) en reserva)" if extra > 0 else first
+
+    def describe_gemini_backup(self) -> str:
+        return self._describe_provider_backup("gemini")
 
     def describe_openrouter_backup(self) -> str:
         return self._describe_provider_backup("openrouter")
@@ -940,6 +1038,95 @@ class MultiProviderClient:
         else:
             slot.exhausted = True
 
+    def _effective_cooldown_until(self, slot: ModelSlot) -> float:
+        return max(slot.cooldown_until, self._provider_cooldown_until.get(slot.provider, 0.0))
+
+    def _is_slot_cooling(self, slot: ModelSlot, now: Optional[float] = None) -> bool:
+        now_ts = time.monotonic() if now is None else now
+        return now_ts < self._effective_cooldown_until(slot)
+
+    def _has_ready_alternative_provider(self, current_provider: str, now: float) -> bool:
+        return any(
+            s.provider != current_provider and not self._is_slot_cooling(s, now)
+            for s in self.active_slots()
+        )
+
+    def _cool_provider(self, provider: str, now: float) -> float:
+        strikes = getattr(self, "_provider_cooldown_strikes", None)
+        if strikes is None:
+            strikes = {}
+            self._provider_cooldown_strikes = strikes
+        count = strikes.get(provider, 0) + 1
+        strikes[provider] = count
+        duration = min(PROVIDER_COOLDOWN_SECONDS * (2 ** (count - 1)), 3600.0)
+        self._provider_cooldown_until[provider] = now + duration
+        return duration
+
+    def _pick_next_slot(
+        self,
+        active: list[ModelSlot],
+        failed_this_call: set[int],
+        preferred_label: str = "",
+        prefer_other_than: str = "",
+        now: Optional[float] = None,
+    ) -> ModelSlot:
+        now_ts = time.monotonic() if now is None else now
+        untried = [s for s in active if id(s) not in failed_this_call]
+        pool = untried if untried else active
+        ready = [s for s in pool if not self._is_slot_cooling(s, now_ts)]
+
+        if prefer_other_than:
+            alt_ready = [s for s in ready if s.provider != prefer_other_than]
+            if alt_ready:
+                ready = alt_ready
+
+        if ready:
+            if preferred_label:
+                for s in ready:
+                    if s.display_name == preferred_label and not s.demoted:
+                        return s
+            non_demoted = [s for s in ready if not s.demoted]
+            return non_demoted[0] if non_demoted else ready[0]
+
+        if prefer_other_than:
+            alt_pool = [s for s in pool if s.provider != prefer_other_than]
+            if alt_pool:
+                pool = alt_pool
+        return min(pool, key=self._effective_cooldown_until)
+
+    def _record_success_speed(self, slot: ModelSlot, elapsed: float, now: float) -> None:
+        if elapsed < SLOW_RESPONSE_SECONDS:
+            slot.consecutive_busy = 0
+            slot.consecutive_slow = 0
+            slot.cooldown_until = 0.0
+            self._provider_slow_streak[slot.provider] = 0
+            strikes = getattr(self, "_provider_cooldown_strikes", None)
+            if strikes is not None:
+                strikes[slot.provider] = 0
+            return
+
+        slot.consecutive_busy = 0
+        if not self._has_ready_alternative_provider(slot.provider, now):
+            return
+
+        slot.consecutive_slow += 1
+        self._provider_slow_streak[slot.provider] = self._provider_slow_streak.get(slot.provider, 0) + 1
+        if slot.consecutive_slow >= 2 or elapsed >= VERY_SLOW_RESPONSE_SECONDS:
+            slot.cooldown_until = now + SLOT_COOLDOWN_SECONDS
+            self._demote_slot(slot)
+
+        if self._provider_slow_streak[slot.provider] >= 2 or elapsed >= VERY_SLOW_RESPONSE_SECONDS:
+            duration = self._cool_provider(slot.provider, now)
+            alt_slot = self._pick_next_slot(
+                self.active_slots(), set(), prefer_other_than=slot.provider, now=now
+            )
+            mins = max(1, int(round(duration / 60)))
+            print(
+                f"\n    🐢 {slot.display_name} lento ({elapsed:.1f}s) → priorizando {alt_slot.display_name} ({mins}m)",
+                end=" ",
+                flush=True,
+            )
+
     def extract_json_list(
         self,
         prompt: str,
@@ -949,24 +1136,21 @@ class MultiProviderClient:
         """
         Envía el prompt al slot activo y parsea una lista JSON válida.
         Conmuta automáticamente entre modelos, claves y proveedores
-        (Gemini -> OpenRouter -> NVIDIA NIM) si ocurre saturación o se agota la cuota diaria.
+        (Gemini -> OpenRouter -> NVIDIA NIM) si ocurre saturación, lentitud o cuota agotada.
         """
         active = self.active_slots()
         if not active:
             raise LimiteDiarioExcedidoError("Todos los proveedores, claves y modelos agotaron su cuota.")
 
-        slot_pos = 0
-        if preferred_label:
-            for idx, s in enumerate(active):
-                if s.display_name == preferred_label and not s.demoted:
-                    slot_pos = idx
-                    break
-
+        distinct_providers = {s.provider for s in active}
+        effective_max_failures = max_retries + max(0, len(distinct_providers) - 1) * 2
         transient_failures = 0
         parse_failures = 0
         last_error = ""
         failed_this_call: set[int] = set()
+        provider_busy_in_call: dict[str, int] = {}
         switch_budget = len(self.slots) * 2 + 4
+        slot = self._pick_next_slot(active, failed_this_call, preferred_label=preferred_label)
 
         while switch_budget > 0:
             switch_budget -= 1
@@ -975,9 +1159,10 @@ class MultiProviderClient:
                 raise LimiteDiarioExcedidoError(
                     f"Cuota agotada en todos los proveedores configurados: {last_error}"
                 )
-            slot_pos = slot_pos % len(active)
-            slot = active[slot_pos]
+            if slot not in active:
+                slot = self._pick_next_slot(active, failed_this_call, preferred_label=preferred_label)
 
+            req_start = time.monotonic()
             try:
                 if slot.provider == "gemini":
                     raw = self._invoke_gemini(slot.key_index, slot.model, prompt)
@@ -991,20 +1176,28 @@ class MultiProviderClient:
 
                 parsed = parse_json_list(raw)
                 if parsed is not None:
-                    slot.consecutive_busy = 0
+                    now = time.monotonic()
+                    self._record_success_speed(slot, now - req_start, now)
                     return parsed, True, ""
 
+                failed_this_call.add(id(slot))
                 parse_failures += 1
-                last_error = f"Formato JSON no interpretable ({slot.display_name})."
+                bad_label = slot.display_name
+                last_error = f"Formato JSON no interpretable ({bad_label})."
                 if parse_failures >= max_retries:
                     return [], False, last_error
                 if len(active) > 1:
-                    slot_pos = (slot_pos + 1) % len(active)
-                    print(f"\n    ⚠️ JSON inválido ({slot.display_name}) → probando {active[slot_pos].display_name}...", end=" ", flush=True)
+                    slot = self._pick_next_slot(active, failed_this_call)
+                    print(
+                        f"\n    ⚠️ JSON inválido ({bad_label}) → probando {slot.display_name}...",
+                        end=" ",
+                        flush=True,
+                    )
                 time.sleep(1.5)
                 continue
 
             except Exception as exc:
+                now = time.monotonic()
                 error_msg = str(exc)
                 last_error = error_msg
                 failed_this_call.add(id(slot))
@@ -1022,52 +1215,83 @@ class MultiProviderClient:
                         "daily_limit": "límite diario alcanzado",
                         "model_unavailable": "modelo no disponible",
                     }[kind]
-                    slot_pos = 0
-                    for cand_idx, cand in enumerate(remaining):
-                        if id(cand) not in failed_this_call:
-                            slot_pos = cand_idx
-                            break
-                    next_slot = remaining[slot_pos]
+                    next_slot = self._pick_next_slot(remaining, failed_this_call, now=now)
                     print(
                         f"\n    ⚠️ {slot.display_name} {reason} → cambiando a {next_slot.display_name}...",
                         end=" ",
                         flush=True,
                     )
+                    slot = next_slot
                     time.sleep(1.5)
                     continue
 
                 transient_failures += 1
-                next_slot = None
-                if len(active) > 1:
-                    next_target = active[(slot_pos + 1) % len(active)]
-                    demoted_now = False
-                    if kind == "busy":
-                        slot.consecutive_busy += 1
-                        if slot.consecutive_busy >= 2:
-                            demoted_now = self._demote_slot(slot)
-                    else:
-                        slot.consecutive_busy = 0
+                provider_busy_in_call[slot.provider] = provider_busy_in_call.get(slot.provider, 0) + 1
+                demoted_now = False
+                cooled_provider_mins = 0
+                prefer_other_than = ""
 
-                    updated_active = self.active_slots()
-                    if next_target in updated_active:
-                        slot_pos = updated_active.index(next_target)
-                        next_slot = next_target
-                    else:
-                        slot_pos = 0
-                        next_slot = updated_active[0]
-
-                    if kind == "busy":
-                        suffix_demote = " (relegado por saturación)" if demoted_now else ""
-                        print(f"\n    ⚠️ {slot.display_name} saturado{suffix_demote} → {next_slot.display_name}", end=" ", flush=True)
-                    else:
-                        print(f"\n    ⚠ Error ({slot.display_name}): {_short_error(exc)} → {next_slot.display_name}", end=" ", flush=True)
+                if kind == "busy":
+                    slot.consecutive_busy += 1
+                    self._provider_slow_streak[slot.provider] = self._provider_slow_streak.get(slot.provider, 0) + 1
+                    if slot.consecutive_busy >= 2:
+                        slot.cooldown_until = now + SLOT_COOLDOWN_SECONDS
+                        demoted_now = self._demote_slot(slot)
                 else:
-                    print(f"\n    ⚠ Error ({slot.display_name}): {_short_error(exc)}", flush=True)
+                    slot.consecutive_busy = 0
 
-                if transient_failures >= max_retries:
+                if (
+                    provider_busy_in_call[slot.provider] >= 2
+                    and self._has_ready_alternative_provider(slot.provider, now)
+                ):
+                    duration = self._cool_provider(slot.provider, now)
+                    cooled_provider_mins = max(1, int(round(duration / 60)))
+                    prefer_other_than = slot.provider
+
+                updated_active = self.active_slots()
+                if transient_failures >= effective_max_failures:
+                    if kind == "busy":
+                        print(f"\n    ⚠️ {slot.display_name} saturado", end=" ", flush=True)
+                    else:
+                        print(f"\n    ⚠ Error ({slot.display_name}): {_short_error(exc)}", flush=True)
                     break
 
-                switched_provider = next_slot is not None and next_slot.provider != slot.provider
+                if len(updated_active) > 1:
+                    next_slot = self._pick_next_slot(
+                        updated_active,
+                        failed_this_call,
+                        prefer_other_than=prefer_other_than,
+                        now=now,
+                    )
+                    if kind == "busy":
+                        notes: list[str] = []
+                        if demoted_now:
+                            notes.append("relegado por saturación")
+                        if cooled_provider_mins:
+                            notes.append(f"proveedor {slot.provider} en pausa {cooled_provider_mins}m")
+                        suffix = f" ({', '.join(notes)})" if notes else ""
+                        print(
+                            f"\n    ⚠️ {slot.display_name} saturado{suffix} → {next_slot.display_name}",
+                            end=" ",
+                            flush=True,
+                        )
+                    else:
+                        extra_note = (
+                            f" (proveedor {slot.provider} en pausa {cooled_provider_mins}m)"
+                            if cooled_provider_mins
+                            else ""
+                        )
+                        print(
+                            f"\n    ⚠ Error ({slot.display_name}): {_short_error(exc)}{extra_note} → {next_slot.display_name}",
+                            end=" ",
+                            flush=True,
+                        )
+                    switched_provider = next_slot.provider != slot.provider
+                    slot = next_slot
+                else:
+                    switched_provider = False
+                    print(f"\n    ⚠ Error ({slot.display_name}): {_short_error(exc)}", flush=True)
+
                 if switched_provider:
                     wait = 1.5
                 elif kind == "busy":
@@ -1120,6 +1344,8 @@ def init_client(
     custom_or_models = [m.strip() for m in env_or_models.split(",") if m.strip()] if env_or_models else None
     env_nv_models = os.environ.get("NVIDIA_MODELS", "").strip()
     custom_nv_models = [m.strip() for m in env_nv_models.split(",") if m.strip()] if env_nv_models else None
+    env_provider_order = os.environ.get("PROVIDER_ORDER", "").strip()
+    provider_order = _parse_provider_order(env_provider_order) if env_provider_order else DEFAULT_PROVIDER_ORDER
 
     if not gemini_keys and not openrouter_keys and not nvidia_keys:
         print("=" * 60)
@@ -1141,6 +1367,7 @@ def init_client(
         openrouter_models=custom_or_models or openrouter_models,
         nvidia_models=custom_nv_models or nvidia_models,
         timeout_ms=timeout_ms,
+        provider_order=provider_order,
     )
 
 
