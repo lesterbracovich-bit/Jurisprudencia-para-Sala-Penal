@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: extractor-diario-tsj
+  queue: max
+
 jobs:
   extraer-jurisprudencia:
     runs-on: self-hosted
