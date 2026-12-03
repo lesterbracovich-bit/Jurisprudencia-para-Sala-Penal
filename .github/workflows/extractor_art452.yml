@@ -47,9 +47,11 @@ jobs:
           "%PY%" -u extractor_art452.py %EXTRA_ARGS%
 
       - name: 3. Guardar cambios en GitHub
-        if: always()
+        if: success() || failure()
         shell: cmd
         run: |
+          set GIT_TERMINAL_PROMPT=0
+          set GCM_INTERACTIVE=never
           if exist .git\rebase-merge git rebase --abort >nul 2>&1
           if exist .git\rebase-merge rmdir /s /q .git\rebase-merge
           if exist .git\rebase-apply git rebase --abort >nul 2>&1
