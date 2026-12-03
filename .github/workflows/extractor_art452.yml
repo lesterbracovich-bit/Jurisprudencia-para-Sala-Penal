@@ -1,0 +1,57 @@
+name: Extractor Art. 452 COPP (2026)
+
+on:
+  workflow_dispatch:
+    inputs:
+      reprocesar:
+        description: "Reevaluar los 6 objetivos aunque ya figuren completados (sin duplicar máximas en BD)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  extraer-art452:
+    runs-on: self-hosted
+    timeout-minutes: 120
+
+    steps:
+      - name: 1. Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: 2. Ejecutar extractor especializado Art. 452 COPP (2026)
+        shell: cmd
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY_2: ${{ secrets.OPENROUTER_API_KEY_2 }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_API_KEY_2: ${{ secrets.NVIDIA_API_KEY_2 }}
+          DRIVE_WEBHOOK_URL: ${{ secrets.DRIVE_WEBHOOK_URL }}
+          DRIVE_WEBHOOK_TOKEN: ${{ secrets.DRIVE_WEBHOOK_TOKEN }}
+          PYTHONIOENCODING: utf-8
+          EXTRA_ARGS: ${{ inputs.reprocesar && '--reprocesar' || '' }}
+        run: |
+          if exist "C:\Users\Usuario\AppData\Local\Python\pythoncore-3.15-64\python.exe" (
+            set "PY=C:\Users\Usuario\AppData\Local\Python\pythoncore-3.15-64\python.exe"
+          ) else if exist "C:\Users\Usuario\AppData\Local\Programs\Python\Python311\python.exe" (
+            set "PY=C:\Users\Usuario\AppData\Local\Programs\Python\Python311\python.exe"
+          ) else (
+            set "PY=python"
+          )
+          "%PY%" -u extractor_art452.py %EXTRA_ARGS%
+
+      - name: 3. Guardar cambios en GitHub
+        if: always()
+        shell: cmd
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add jurisprudencia_ia.db
+          if exist reporte_jurisprudencia.csv git add reporte_jurisprudencia.csv
+          git diff --staged --quiet || (git commit -m "⚖️ Actualización automática máximas Art. 452 COPP 2026 [skip ci]" && git pull --rebase origin main && git push)

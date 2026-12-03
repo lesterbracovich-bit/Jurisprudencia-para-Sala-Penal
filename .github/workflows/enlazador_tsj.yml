@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: 1. Descargar repositorio
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
       - name: 2. Buscar y guardar enlaces oficiales del TSJ
         shell: cmd

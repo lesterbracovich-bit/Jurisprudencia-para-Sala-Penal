@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: 1. Descargar repositorio
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
       - name: 2. Ejecutar extractor web TSJ en PC local
         shell: cmd
