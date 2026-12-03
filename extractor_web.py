@@ -232,15 +232,23 @@ def listar_sentencias_por_fecha(session, fecha_str, sala_id=SALA_ID, return_ok=F
         base=TSJ_BASE, fecha_encoded=fecha_encoded, sala_id=sala_id
     )
 
-    try:
-        resp = session.get(url, headers=HEADERS, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        print(f"    ⚠ Error consultando API del TSJ para {fecha_str}: {e}")
-        return ([], False) if return_ok else []
-    except json.JSONDecodeError:
-        print(f"    ⚠ Respuesta no es JSON válido para {fecha_str}")
+    last_err = None
+    data = None
+    for intento in range(1, 4):
+        try:
+            resp = session.get(url, headers=HEADERS, timeout=30)
+            resp.raise_for_status()
+            data = resp.json()
+            break
+        except requests.RequestException as e:
+            last_err = f"Error consultando API del TSJ para {fecha_str}: {e}"
+        except json.JSONDecodeError:
+            last_err = f"Respuesta no es JSON válido para {fecha_str}"
+        if intento < 3:
+            time.sleep(2)
+
+    if data is None:
+        print(f"    ⚠ {last_err}")
         return ([], False) if return_ok else []
 
     coleccion = data.get("coleccion") or {}
@@ -310,42 +318,54 @@ def descargar_texto_sentencia(session, url, return_status=False):
     Descarga y extrae el texto completo de una sentencia desde historico.tsj.gob.ve.
     Si return_status=True, devuelve (texto, status_code).
     """
-    try:
-        resp = session.get(url, headers={
-            "User-Agent": HEADERS["User-Agent"],
-            "Accept": "text/html,application/xhtml+xml,*/*",
-        }, timeout=(10, 30))
-        status_code = resp.status_code
-        resp.raise_for_status()
+    last_err = None
+    last_status = 0
+    for intento in range(1, 4):
+        try:
+            resp = session.get(url, headers={
+                "User-Agent": HEADERS["User-Agent"],
+                "Accept": "text/html,application/xhtml+xml,*/*",
+            }, timeout=(10, 30))
+            status_code = resp.status_code
+            last_status = status_code
+            resp.raise_for_status()
 
-        resp.encoding = resp.apparent_encoding or "latin-1"
-        soup = BeautifulSoup(resp.text, "html.parser")
+            resp.encoding = resp.apparent_encoding or "latin-1"
+            soup = BeautifulSoup(resp.text, "html.parser")
 
-        # Eliminar elementos no textuales
-        for tag in soup(["script", "style", "meta", "link"]):
-            tag.decompose()
+            # Eliminar elementos no textuales
+            for tag in soup(["script", "style", "meta", "link"]):
+                tag.decompose()
 
-        # Priorizar contenedor de texto de Word si existe
-        word_section = soup.find("div", class_="WordSection1")
-        if word_section:
-            text = word_section.get_text(separator="\n")
-        else:
-            body = soup.find("body")
-            text = body.get_text(separator="\n") if body else soup.get_text(separator="\n")
+            # Priorizar contenedor de texto de Word si existe
+            word_section = soup.find("div", class_="WordSection1")
+            if word_section:
+                text = word_section.get_text(separator="\n")
+            else:
+                body = soup.find("body")
+                text = body.get_text(separator="\n") if body else soup.get_text(separator="\n")
 
-        # Limpiar espacios en blanco excesivos
-        lines = [line.strip() for line in text.splitlines()]
-        text = "\n".join(line for line in lines if line)
-        text = re.sub(r"[ \t]+", " ", text)
-        text = re.sub(r"\n{3,}", "\n\n", text)
+            # Limpiar espacios en blanco excesivos
+            lines = [line.strip() for line in text.splitlines()]
+            text = "\n".join(line for line in lines if line)
+            text = re.sub(r"[ \t]+", " ", text)
+            text = re.sub(r"\n{3,}", "\n\n", text)
 
-        cleaned = text.strip()
-        return (cleaned, status_code) if return_status else cleaned
+            cleaned = text.strip()
+            return (cleaned, status_code) if return_status else cleaned
 
-    except requests.RequestException as e:
-        status_code = getattr(getattr(e, "response", None), "status_code", 0) or 0
-        print(f"    ⚠ Error descargando sentencia: {e}")
-        return ("", status_code) if return_status else ""
+        except requests.RequestException as e:
+            status_code = getattr(getattr(e, "response", None), "status_code", 0) or 0
+            last_status = status_code
+            last_err = e
+            # No reintentar 4xx definitivos (ej. 404 / 410)
+            if 400 <= status_code < 500:
+                break
+            if intento < 3:
+                time.sleep(2)
+
+    print(f"    ⚠ Error descargando sentencia: {last_err}")
+    return ("", last_status) if return_status else ""
 
 
 def extraer_ponente_de_texto(texto, ponente_api=""):
@@ -1314,6 +1334,18 @@ def export_csv(conn):
 
 
 # ─── Determinación Inteligente de Fechas ─────────────────────────────────────
+def _extraer_fecha_de_archivo(archivo):
+    """Extrae (fecha_str, fecha_dt) de un identificador tipo TSJ_Web_SCP_X_DD-MM-YYYY."""
+    m = re.search(r"(\d{2})[-/](\d{2})[-/](\d{4})", archivo or "")
+    if not m:
+        return None, None
+    f_str = f"{m.group(1)}/{m.group(2)}/{m.group(3)}"
+    f_dt = parse_fecha(f_str)
+    if not f_dt:
+        return None, None
+    return f_str, f_dt
+
+
 def _reactivar_404_actuales_pendientes(conn):
     """
     Reactiva sentencias recientes (>= 01/10/2026) que pudieron quedar marcadas como
@@ -1326,10 +1358,7 @@ def _reactivar_404_actuales_pendientes(conn):
     )
     ids_reactivar = []
     for row_id, arch in c.fetchall():
-        m = re.search(r"(\d{2})[-/](\d{2})[-/](\d{4})", arch or "")
-        if not m:
-            continue
-        f_dt = parse_fecha(f"{m.group(1)}/{m.group(2)}/{m.group(3)}")
+        _, f_dt = _extraer_fecha_de_archivo(arch)
         if f_dt and f_dt >= FECHA_ACTUAL_INICIO:
             ids_reactivar.append(row_id)
 
@@ -1345,6 +1374,28 @@ def _reactivar_404_actuales_pendientes(conn):
         print(f"🔄 Se reactivaron {len(ids_reactivar)} sentencia(s) reciente(s) con HTML 404 previo para reintentar.")
 
 
+def _obtener_pendientes_descarga_historicos(conn):
+    """
+    Obtiene sentencias históricas (19/01/2000 – 30/09/2026) marcadas como
+    'PENDIENTE_DESCARGA' para verificarlas al finalizar el barrido histórico.
+    Retorna: (por_fecha: dict[fecha_str, set[archivo]], detalles: dict[archivo, error_detalle])
+    """
+    c = conn.cursor()
+    c.execute(
+        "SELECT archivo, COALESCE(error_detalle, '') FROM estado_bloques "
+        "WHERE estado = 'PENDIENTE_DESCARGA'"
+    )
+    por_fecha = {}
+    detalles = {}
+    for arch, detalle in c.fetchall():
+        f_str, f_dt = _extraer_fecha_de_archivo(arch)
+        if not f_dt or f_dt < FECHA_HIST_INICIO or f_dt > FECHA_HIST_FIN:
+            continue
+        por_fecha.setdefault(f_str, set()).add(arch)
+        detalles[arch] = detalle
+    return por_fecha, detalles
+
+
 def _obtener_fechas_estado_bloques(conn, fecha_min=None, fecha_max=None):
     """
     Lee de estado_bloques las fechas con errores activos y las completadas,
@@ -1355,11 +1406,7 @@ def _obtener_fechas_estado_bloques(conn, fecha_min=None, fecha_max=None):
     c.execute("SELECT DISTINCT archivo FROM estado_bloques WHERE estado = 'ERROR'")
     fechas_con_error = set()
     for (arch,) in c.fetchall():
-        m = re.search(r"(\d{2})[-/](\d{2})[-/](\d{4})", arch or "")
-        if not m:
-            continue
-        f_str = f"{m.group(1)}/{m.group(2)}/{m.group(3)}"
-        f_dt = parse_fecha(f_str)
+        f_str, f_dt = _extraer_fecha_de_archivo(arch)
         if not f_dt:
             continue
         if fecha_min and f_dt < fecha_min:
@@ -1373,11 +1420,7 @@ def _obtener_fechas_estado_bloques(conn, fecha_min=None, fecha_max=None):
     for arch, min_est in c.fetchall():
         if min_est != "EXITOSO":
             continue
-        m = re.search(r"(\d{2})[-/](\d{2})[-/](\d{4})", arch or "")
-        if not m:
-            continue
-        f_str = f"{m.group(1)}/{m.group(2)}/{m.group(3)}"
-        f_dt = parse_fecha(f_str)
+        f_str, f_dt = _extraer_fecha_de_archivo(arch)
         if not f_dt:
             continue
         if fecha_min and f_dt < fecha_min:
@@ -1393,6 +1436,8 @@ def determinar_dias_historicos(conn, session):
     """
     Determina los días pendientes del modo histórico (19/01/2000 – 30/09/2026)
     usando su propio cursor paralelo (`ultima_fecha_historica_003`).
+    Si ya concluyó el barrido principal y hay sentencias diferidas con estado
+    'PENDIENTE_DESCARGA', programa la fase final de verificación de descargas.
     Retorna (dias_a_procesar, hay_mas_despues).
     """
     if obtener_control(conn, CLAVE_HIST_COMPLETADO) == "1":
@@ -1402,6 +1447,7 @@ def determinar_dias_historicos(conn, session):
     ultima_hist_str = obtener_control(conn, CLAVE_CONTROL_HIST)
     ultima_hist_dt = parse_fecha(ultima_hist_str) if ultima_hist_str else None
     fechas_con_error_hist, _ = _obtener_fechas_estado_bloques(conn, FECHA_HIST_INICIO, FECHA_HIST_FIN)
+    pendientes_descarga, _ = _obtener_pendientes_descarga_historicos(conn)
 
     anio_inicio = FECHA_HIST_INICIO.year
     if ultima_hist_dt:
@@ -1412,11 +1458,14 @@ def determinar_dias_historicos(conn, session):
 
     print("\n" + "=" * 60)
     print("🕰️  MODO HISTÓRICO DE RESPALDO (SOLO NULIDADES)")
-    print(f"   Rango histórico: 19/01/2000 al 30/09/2026")
+    print("   Rango histórico: 19/01/2000 al 30/09/2026")
     print(f"   Cursor histórico actual: {ultima_hist_str or 'Inicio (19/01/2000)'}")
     print("   Regla: Solo sentencias de nulidad · Máximo 1 máxima/sentencia")
     if fechas_con_error_hist:
         print(f"   🔄 Fechas históricas con error previo: {', '.join(sorted(fechas_con_error_hist))}")
+    if pendientes_descarga:
+        total_pend = sum(len(v) for v in pendientes_descarga.values())
+        print(f"   🕒 Sentencias diferidas para verificar al cierre: {total_pend} en {len(pendientes_descarga)} fecha(s)")
     print("=" * 60)
 
     dias_hist_dict = {}
@@ -1442,18 +1491,52 @@ def determinar_dias_historicos(conn, session):
         dias_finales = dias_finales[:HIST_MAX_DIAS_POR_RUN]
         hay_mas_despues = True
 
-    if not dias_finales:
-        print("\n✨ Revisión histórica (19/01/2000 – 30/09/2026) completada sin fechas pendientes.")
-        return [], False
+    if dias_finales:
+        print(f"\n📋 Días históricos en cola para esta ejecución ({len(dias_finales)} fecha(s)):")
+        for d in dias_finales[:10]:
+            tag = " (🔄 reintentando)" if d["fecha"] in fechas_con_error_hist else ""
+            print(f"   • {d['fecha']} ({d['cuantas']} sentencias){tag}")
+        if len(dias_finales) > 10:
+            print(f"   ... y {len(dias_finales) - 10} fecha(s) más (hasta {dias_finales[-1]['fecha']}).")
+        return dias_finales, hay_mas_despues
 
-    print(f"\n📋 Días históricos en cola para esta ejecución ({len(dias_finales)} fecha(s)):")
-    for d in dias_finales[:10]:
-        tag = " (🔄 reintentando)" if d["fecha"] in fechas_con_error_hist else ""
-        print(f"   • {d['fecha']} ({d['cuantas']} sentencias){tag}")
-    if len(dias_finales) > 10:
-        print(f"   ... y {len(dias_finales) - 10} fecha(s) más (hasta {dias_finales[-1]['fecha']}).")
+    # Fase 2: Barrido principal concluido → verificar descargas diferidas
+    if pendientes_descarga:
+        anios_pend = sorted({parse_fecha(f).year for f in pendientes_descarga if parse_fecha(f)})
+        dias_por_fecha = {}
+        for ano in anios_pend:
+            for d in obtener_dias_publicados(session, SALA_ID, str(ano)):
+                dias_por_fecha[d["fecha"]] = d
 
-    return dias_finales, hay_mas_despues
+        dias_reintento = []
+        for f in sorted(pendientes_descarga.keys(), key=parse_fecha):
+            f_dt = parse_fecha(f)
+            base_d = dict(dias_por_fecha.get(f) or {
+                "fecha": f,
+                "fecha_dt": f_dt,
+                "cuantas": len(pendientes_descarga[f]),
+                "mes_nombre": "",
+                "mes_num": f_dt.month if f_dt else 0,
+                "dia": str(f_dt.day) if f_dt else "",
+            })
+            base_d["solo_archivos"] = pendientes_descarga[f]
+            dias_reintento.append(base_d)
+
+        hay_mas_reintento = len(dias_reintento) > HIST_MAX_DIAS_POR_RUN
+        if hay_mas_reintento:
+            dias_reintento = dias_reintento[:HIST_MAX_DIAS_POR_RUN]
+
+        total_pend = sum(len(d["solo_archivos"]) for d in dias_reintento)
+        print(f"\n🔄 FASE DE VERIFICACIÓN POST-HISTÓRICO: {total_pend} sentencia(s) diferida(s) en {len(dias_reintento)} fecha(s):")
+        for d in dias_reintento[:10]:
+            print(f"   • {d['fecha']} ({len(d['solo_archivos'])} sentencia(s) por verificar)")
+        if len(dias_reintento) > 10:
+            print(f"   ... y {len(dias_reintento) - 10} fecha(s) más.")
+
+        return dias_reintento, hay_mas_reintento
+
+    print("\n✨ Revisión histórica (19/01/2000 – 30/09/2026) completada sin fechas pendientes.")
+    return [], False
 
 
 def determinar_dias_a_procesar(conn, session, args):
@@ -1629,6 +1712,7 @@ def _procesar_lote_dias(
     limite_diario_alcanzado = False
     tiempo_limite_alcanzado = False
     bloqueo_avance_control = False
+    _, detalles_pendientes = _obtener_pendientes_descarga_historicos(conn) if modo_historico else ({}, {})
 
     for dia_idx, dia_info in enumerate(dias_a_procesar, 1):
         if limite_diario_alcanzado or tiempo_limite_alcanzado:
@@ -1639,10 +1723,20 @@ def _procesar_lote_dias(
             break
 
         fecha_str = dia_info["fecha"]
-        modo_etiqueta = "HISTÓRICO NULIDADES" if modo_historico else "ACTUAL"
+        solo_archivos = dia_info.get("solo_archivos")
+        es_reintento_descarga = solo_archivos is not None
+        if es_reintento_descarga:
+            modo_etiqueta = "HISTÓRICO · VERIFICACIÓN DESCARGAS"
+        elif modo_historico:
+            modo_etiqueta = "HISTÓRICO NULIDADES"
+        else:
+            modo_etiqueta = "ACTUAL"
         print(f"\n{'━' * 60}")
         print(f"📅 [{dia_idx}/{len(dias_a_procesar)}] ({modo_etiqueta}) PROCESANDO DÍA: {fecha_str}")
-        print(f"   Decisiones esperadas en portal: {dia_info['cuantas']}")
+        if es_reintento_descarga:
+            print(f"   Sentencias diferidas por verificar: {len(solo_archivos)}")
+        else:
+            print(f"   Decisiones esperadas en portal: {dia_info['cuantas']}")
         print(f"{'━' * 60}")
 
         sentencias, api_ok = listar_sentencias_por_fecha(session, fecha_str, SALA_ID, return_ok=True)
@@ -1652,7 +1746,7 @@ def _procesar_lote_dias(
             continue
         if not sentencias:
             print(f"   ℹ Sin documentos descargables válidos para {fecha_str}.")
-            if not bloqueo_avance_control:
+            if not bloqueo_avance_control and not es_reintento_descarga:
                 ultima_guardada = obtener_control(conn, clave_control)
                 ultima_guardada_dt = parse_fecha(ultima_guardada) if ultima_guardada else None
                 if not ultima_guardada_dt or dia_info["fecha_dt"] > ultima_guardada_dt:
@@ -1679,6 +1773,9 @@ def _procesar_lote_dias(
             ponente = info["ponente"]
             archivo_id = f"TSJ_Web_SCP_{numero}_{fecha_str.replace('/', '-')}"
 
+            if es_reintento_descarga and archivo_id not in solo_archivos:
+                continue
+
             print(f"\n  📖 [{idx}/{len(sentencias)}] Sentencia N° {numero} del {fecha_str}")
             if ponente:
                 print(f"     👤 Ponente: {ponente}")
@@ -1697,21 +1794,51 @@ def _procesar_lote_dias(
             print("     📥 Descargando texto...", end=" ", flush=True)
             texto, status_code = descargar_texto_sentencia(session, url, return_status=True)
             if not texto:
-                if status_code == 404:
-                    if modo_historico:
-                        print("⚠ HTML no disponible (404), se omite.", flush=True)
-                        guardar_estado_bloque(conn, archivo_id, 1, 1, "EXITOSO", 0, "Omitida: HTML 404")
-                        sentencias_total += 1
+                if modo_historico:
+                    if es_reintento_descarga:
+                        detalle_prev = detalles_pendientes.get(archivo_id, "")
+                        m_int = re.search(r"\[intento (\d+)/(\d+)\]", detalle_prev)
+                        intento_actual = (int(m_int.group(1)) if m_int else 0) + 1
+                        if status_code in (200, 404, 410) or intento_actual >= 3:
+                            motivo = (
+                                "HTML vacío (HTTP 200)" if status_code == 200
+                                else (f"HTTP {status_code}" if status_code else "error de red")
+                            )
+                            print(f"⚠ Sigue sin texto tras verificación ({motivo}); se omite definitivamente.", flush=True)
+                            guardar_estado_bloque(
+                                conn, archivo_id, 1, 1, "EXITOSO", 0,
+                                f"Omitida tras reintento: {motivo}",
+                            )
+                            sentencias_total += 1
+                        else:
+                            print(f"⚠ Error temporal (HTTP {status_code or 'red'}); queda pendiente (intento {intento_actual}/3).", flush=True)
+                            guardar_estado_bloque(
+                                conn, archivo_id, 1, 1, "PENDIENTE_DESCARGA", 0,
+                                f"Error temporal HTTP {status_code or 'red'} [intento {intento_actual}/3]",
+                            )
                     else:
+                        if status_code == 404:
+                            print("⚠ HTML no disponible (404); diferida para verificar al finalizar histórico.", flush=True)
+                            detalle_pend = "HTML 404 pendiente [intento 0/3]"
+                        elif status_code == 200:
+                            print("⚠ HTML vacío sin texto (HTTP 200); diferida para verificar al finalizar histórico.", flush=True)
+                            detalle_pend = "HTML vacío sin texto (HTTP 200) [intento 0/3]"
+                        else:
+                            print(f"⚠ No se pudo descargar (HTTP {status_code or 'red'}); diferida para verificar al finalizar histórico.", flush=True)
+                            detalle_pend = f"Error descarga HTTP {status_code or 'red'} [intento 0/3]"
+                        guardar_estado_bloque(conn, archivo_id, 1, 1, "PENDIENTE_DESCARGA", 0, detalle_pend)
+                        sentencias_total += 1
+                else:
+                    if status_code == 404:
                         print("⏳ HTML aún no publicado (404) en TSJ; queda pendiente para reintento.", flush=True)
                         guardar_estado_bloque(
                             conn, archivo_id, 1, 1, "ERROR", 0,
                             "HTML 404 pendiente (esperando publicación en TSJ)",
                         )
                         hubo_errores_graves_en_dia = True
-                else:
-                    print("✘ No se pudo descargar", flush=True)
-                    hubo_errores_graves_en_dia = True
+                    else:
+                        print("✘ No se pudo descargar", flush=True)
+                        hubo_errores_graves_en_dia = True
                 continue
             textos_descargados += 1
             print(f"✔ ({len(texto):,} caracteres)", flush=True)
@@ -1875,6 +2002,9 @@ def _procesar_lote_dias(
             print(f"\n  ⚠️  El día {fecha_str} tiene pendientes o se detuvo antes de concluir.")
             print(f"     El control ({clave_control}) NO avanza para retomarlo en la próxima ejecución.")
 
+    pendientes_descarga_restantes, _ = (
+        _obtener_pendientes_descarga_historicos(conn) if modo_historico else ({}, {})
+    )
     if (
         modo_historico
         and not hay_mas_historico
@@ -1883,8 +2013,17 @@ def _procesar_lote_dias(
         and not bloqueo_avance_control
         and dias_completados == len(dias_a_procesar)
     ):
-        guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
-        print("\n🏁 Revisión histórica (19/01/2000 – 30/09/2026) marcada como completada.")
+        if not pendientes_descarga_restantes:
+            guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
+            print("\n🏁 Revisión histórica (19/01/2000 – 30/09/2026) marcada como completada.")
+        else:
+            total_pend = sum(len(v) for v in pendientes_descarga_restantes.values())
+            es_lote_verificacion = any(d.get("solo_archivos") is not None for d in dias_a_procesar)
+            prefijo = "Verificación de descargas finalizada" if es_lote_verificacion else "Barrido histórico principal completado"
+            print(
+                f"\n🔄 {prefijo}. Quedan {total_pend} sentencia(s) "
+                f"diferida(s) en {len(pendientes_descarga_restantes)} fecha(s) por verificar."
+            )
 
     return {
         "ins": ins_total,
@@ -1896,6 +2035,7 @@ def _procesar_lote_dias(
         "textos_descargados": textos_descargados,
         "limite_diario": limite_diario_alcanzado,
         "tiempo_limite": tiempo_limite_alcanzado,
+        "bloqueo_avance": bloqueo_avance_control,
     }
 
 
@@ -1921,7 +2061,9 @@ def main():
 
     if not dias_a_procesar:
         if modo_historico and not hay_mas_historico and obtener_control(conn, CLAVE_HIST_COMPLETADO) != "1":
-            guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
+            pend_hist, _ = _obtener_pendientes_descarga_historicos(conn)
+            if not pend_hist:
+                guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
         conn.close()
         return
 
@@ -1941,20 +2083,36 @@ def main():
 
     # 3) Procesar día a día
     start_time = time.monotonic()
+    total_general_ins = 0
+    total_general_upd = 0
+    total_general_dup = 0
+    total_sentencias_procesadas = 0
+    dias_completados_en_run = 0
+    dias_totales_en_run = 0
+    limite_diario_alcanzado = False
+    tiempo_limite_alcanzado = False
+
+    def _acumular(res_lote):
+        nonlocal total_general_ins, total_general_upd, total_general_dup
+        nonlocal total_sentencias_procesadas, dias_completados_en_run, dias_totales_en_run
+        nonlocal limite_diario_alcanzado, tiempo_limite_alcanzado
+        total_general_ins += res_lote["ins"]
+        total_general_upd += res_lote["upd"]
+        total_general_dup += res_lote["dup"]
+        total_sentencias_procesadas += res_lote["sentencias"]
+        dias_completados_en_run += res_lote["dias_completados"]
+        dias_totales_en_run += res_lote["dias_total"]
+        limite_diario_alcanzado = res_lote["limite_diario"]
+        tiempo_limite_alcanzado = res_lote["tiempo_limite"]
+
     res = _procesar_lote_dias(
         conn, session, client, primary, fallback,
         dias_a_procesar, modo_historico, hay_mas_historico, reprocess_all, start_time,
     )
-
-    total_general_ins = res["ins"]
-    total_general_upd = res["upd"]
-    total_general_dup = res["dup"]
-    total_sentencias_procesadas = res["sentencias"]
-    dias_completados_en_run = res["dias_completados"]
-    dias_totales_en_run = res["dias_total"]
-    limite_diario_alcanzado = res["limite_diario"]
-    tiempo_limite_alcanzado = res["tiempo_limite"]
+    _acumular(res)
     modo_resumen = "HISTÓRICO NULIDADES" if modo_historico else "ACTUAL"
+    ejecuto_historico = modo_historico
+    bloqueo_hist = res["bloqueo_avance"] if modo_historico else False
 
     # Si en modo automático actual todas las sentencias nuevas devolvieron 404 (aún sin HTML),
     # quedan marcadas como pendientes y aprovechamos la cuota de hoy en el modo histórico.
@@ -1972,17 +2130,31 @@ def main():
                 conn, session, client, primary, fallback,
                 dias_hist, True, hay_mas_hist, reprocess_all, start_time,
             )
-            total_general_ins += res_hist["ins"]
-            total_general_upd += res_hist["upd"]
-            total_general_dup += res_hist["dup"]
-            total_sentencias_procesadas += res_hist["sentencias"]
-            dias_completados_en_run += res_hist["dias_completados"]
-            dias_totales_en_run += res_hist["dias_total"]
-            limite_diario_alcanzado = res_hist["limite_diario"]
-            tiempo_limite_alcanzado = res_hist["tiempo_limite"]
+            _acumular(res_hist)
             modo_resumen = "ACTUAL + HISTÓRICO NULIDADES"
+            ejecuto_historico = True
+            bloqueo_hist = res_hist["bloqueo_avance"]
         elif not hay_mas_hist and obtener_control(conn, CLAVE_HIST_COMPLETADO) != "1":
-            guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
+            pend_hist, _ = _obtener_pendientes_descarga_historicos(conn)
+            if not pend_hist:
+                guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
+
+    # Si el barrido histórico principal concluyó en esta corrida y quedan descargas diferidas,
+    # iniciar de inmediato la fase de verificación post-histórico si aún hay tiempo y cuota.
+    if (
+        ejecuto_historico
+        and not limite_diario_alcanzado
+        and not tiempo_limite_alcanzado
+        and not bloqueo_hist
+        and obtener_control(conn, CLAVE_HIST_COMPLETADO) != "1"
+    ):
+        dias_verif, hay_mas_verif = determinar_dias_historicos(conn, session)
+        if dias_verif and all(d.get("solo_archivos") is not None for d in dias_verif):
+            res_verif = _procesar_lote_dias(
+                conn, session, client, primary, fallback,
+                dias_verif, True, hay_mas_verif, reprocess_all, start_time,
+            )
+            _acumular(res_verif)
 
     if limite_diario_alcanzado:
         print("\n" + "=" * 60)
