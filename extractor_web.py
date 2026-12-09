@@ -99,7 +99,7 @@ CLAVE_CONTROL_ACTUAL = f"ultima_fecha_procesada_{SALA_ID}"
 CLAVE_CONTROL_HIST = f"ultima_fecha_historica_interp_{SALA_ID}"
 CLAVE_HIST_COMPLETADO = f"historico_interp_completado_{SALA_ID}"
 HIST_BLOQUE_PREFIJO = "TSJ_Web_SCP_RI_"
-HIST_MAX_DIAS_POR_RUN = 300
+HIST_MAX_DIAS_POR_RUN = 3000
 HIST_MAX_MINUTOS_POR_RUN = 140
 
 # ─── Endpoints API TSJ (Liferay) ─────────────────────────────────────────────
@@ -1902,6 +1902,23 @@ def _procesar_lote_dias(
         if modo_historico else ({}, {})
     )
 
+    def _contar_errores_dia(fecha_str):
+        fecha_sufijo_guion = fecha_str.replace("/", "-")
+        c = conn.cursor()
+        if modo_historico:
+            c.execute(
+                "SELECT count(*) FROM estado_bloques "
+                "WHERE archivo LIKE ? AND (archivo LIKE ? OR archivo LIKE ?) AND estado = 'ERROR'",
+                (f"{HIST_BLOQUE_PREFIJO}%", f"%{fecha_str}%", f"%{fecha_sufijo_guion}%"),
+            )
+        else:
+            c.execute(
+                "SELECT count(*) FROM estado_bloques "
+                "WHERE archivo NOT LIKE ? AND (archivo LIKE ? OR archivo LIKE ?) AND estado = 'ERROR'",
+                (f"{HIST_BLOQUE_PREFIJO}%", f"%{fecha_str}%", f"%{fecha_sufijo_guion}%"),
+            )
+        return c.fetchone()[0]
+
     for dia_idx, dia_info in enumerate(dias_a_procesar, 1):
         if limite_diario_alcanzado or tiempo_limite_alcanzado:
             break
@@ -1919,6 +1936,35 @@ def _procesar_lote_dias(
             modo_etiqueta = "HISTÓRICO INTERPRETACIÓN"
         else:
             modo_etiqueta = "ACTUAL"
+
+        sentencias, api_ok = listar_sentencias_por_fecha(session, fecha_str, SALA_ID, return_ok=True)
+
+        if modo_historico and not es_reintento_descarga and api_ok and sentencias:
+            candidatas = [info for info in sentencias if es_candidata_recurso_interpretacion(info)]
+            if not candidatas:
+                sentencias_total += len(sentencias)
+                errores_restantes = _contar_errores_dia(fecha_str)
+                if errores_restantes == 0:
+                    tag_ctrl = ""
+                    if not bloqueo_avance_control:
+                        ultima_guardada = obtener_control(conn, clave_control)
+                        ultima_guardada_dt = parse_fecha(ultima_guardada) if ultima_guardada else None
+                        fecha_actual_dt = dia_info["fecha_dt"]
+                        if not ultima_guardada_dt or fecha_actual_dt > ultima_guardada_dt:
+                            guardar_control(conn, clave_control, fecha_str)
+                            tag_ctrl = f" · 📌 {fecha_str}"
+                    else:
+                        tag_ctrl = " · ⏸️ control retenido"
+                    dias_completados += 1
+                else:
+                    bloqueo_avance_control = True
+                    tag_ctrl = f" · ⚠️ {errores_restantes} error(es), control retenido"
+                print(
+                    f"📅 [{dia_idx}/{len(dias_a_procesar)}] {fecha_str} · "
+                    f"{len(sentencias)} sentencias (0 candidatas de interpretación){tag_ctrl}"
+                )
+                continue
+
         print(f"\n{'━' * 60}")
         print(f"📅 [{dia_idx}/{len(dias_a_procesar)}] ({modo_etiqueta}) PROCESANDO DÍA: {fecha_str}")
         if es_reintento_descarga:
@@ -1927,7 +1973,6 @@ def _procesar_lote_dias(
             print(f"   Decisiones esperadas en portal: {dia_info['cuantas']}")
         print(f"{'━' * 60}")
 
-        sentencias, api_ok = listar_sentencias_por_fecha(session, fecha_str, SALA_ID, return_ok=True)
         if not api_ok:
             print(f"   ⚠ No se pudo consultar la lista de sentencias para {fecha_str}.")
             bloqueo_avance_control = True
@@ -2178,21 +2223,7 @@ def _procesar_lote_dias(
             print(f"   ⏭️  {omitidas_prefiltro} sentencia(s) omitida(s) por pre-filtro (no son recursos de interpretación).")
 
         # Al completar el día, verificar si quedan errores pendientes en este día
-        fecha_sufijo_guion = fecha_str.replace("/", "-")
-        c = conn.cursor()
-        if modo_historico:
-            c.execute(
-                "SELECT count(*) FROM estado_bloques "
-                "WHERE archivo LIKE ? AND (archivo LIKE ? OR archivo LIKE ?) AND estado = 'ERROR'",
-                (f"{HIST_BLOQUE_PREFIJO}%", f"%{fecha_str}%", f"%{fecha_sufijo_guion}%")
-            )
-        else:
-            c.execute(
-                "SELECT count(*) FROM estado_bloques "
-                "WHERE archivo NOT LIKE ? AND (archivo LIKE ? OR archivo LIKE ?) AND estado = 'ERROR'",
-                (f"{HIST_BLOQUE_PREFIJO}%", f"%{fecha_str}%", f"%{fecha_sufijo_guion}%")
-            )
-        errores_restantes = c.fetchone()[0]
+        errores_restantes = _contar_errores_dia(fecha_str)
 
         if errores_restantes == 0 and not hubo_errores_graves_en_dia and not limite_diario_alcanzado and not tiempo_limite_alcanzado:
             if not bloqueo_avance_control:
@@ -2322,6 +2353,7 @@ def main():
     _acumular(res)
     modo_resumen = "HISTÓRICO INTERPRETACIÓN" if modo_historico else "ACTUAL"
     ejecuto_historico = modo_historico
+    hay_mas_hist_activo = hay_mas_historico if modo_historico else False
     bloqueo_hist = res["bloqueo_avance"] if modo_historico else False
 
     # Si en modo automático actual todas las sentencias nuevas devolvieron 404 (aún sin HTML),
@@ -2343,6 +2375,7 @@ def main():
             _acumular(res_hist)
             modo_resumen = "ACTUAL + HISTÓRICO INTERPRETACIÓN"
             ejecuto_historico = True
+            hay_mas_hist_activo = hay_mas_hist
             bloqueo_hist = res_hist["bloqueo_avance"]
         elif not hay_mas_hist and obtener_control(conn, CLAVE_HIST_COMPLETADO) != "1":
             pend_hist, _ = _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO)
@@ -2353,18 +2386,21 @@ def main():
     # iniciar de inmediato la fase de verificación post-histórico si aún hay tiempo y cuota.
     if (
         ejecuto_historico
+        and not hay_mas_hist_activo
         and not limite_diario_alcanzado
         and not tiempo_limite_alcanzado
         and not bloqueo_hist
         and obtener_control(conn, CLAVE_HIST_COMPLETADO) != "1"
     ):
-        dias_verif, hay_mas_verif = determinar_dias_historicos(conn, session)
-        if dias_verif and all(d.get("solo_archivos") is not None for d in dias_verif):
-            res_verif = _procesar_lote_dias(
-                conn, session, client, primary, fallback,
-                dias_verif, True, hay_mas_verif, reprocess_all, start_time,
-            )
-            _acumular(res_verif)
+        pend_verif, _ = _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO)
+        if pend_verif:
+            dias_verif, hay_mas_verif = determinar_dias_historicos(conn, session)
+            if dias_verif and all(d.get("solo_archivos") is not None for d in dias_verif):
+                res_verif = _procesar_lote_dias(
+                    conn, session, client, primary, fallback,
+                    dias_verif, True, hay_mas_verif, reprocess_all, start_time,
+                )
+                _acumular(res_verif)
 
     if limite_diario_alcanzado:
         print("\n" + "=" * 60)
