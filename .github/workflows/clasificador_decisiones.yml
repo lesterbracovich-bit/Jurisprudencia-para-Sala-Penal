@@ -1,0 +1,71 @@
+name: Clasificador de Tipos de Decisión TSJ
+
+on:
+  workflow_dispatch:
+    inputs:
+      reclasificar_todo:
+        description: "Reclasificar todos los registros existentes (incluidos los ya etiquetados)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  clasificar-decisiones:
+    runs-on: self-hosted
+    timeout-minutes: 30
+
+    steps:
+      - name: 1. Descargar repositorio
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: 2. Clasificar tipos de decisión desde API TSJ
+        shell: cmd
+        env:
+          PYTHONIOENCODING: utf-8
+          DRIVE_WEBHOOK_URL: ${{ secrets.DRIVE_WEBHOOK_URL }}
+          DRIVE_WEBHOOK_TOKEN: ${{ secrets.DRIVE_WEBHOOK_TOKEN }}
+          EXTRA_ARGS: ${{ inputs.reclasificar_todo && '--reclasificar-todo' || '' }}
+        run: |
+          if exist "C:\Users\Usuario\AppData\Local\Python\pythoncore-3.15-64\python.exe" (
+            set "PY=C:\Users\Usuario\AppData\Local\Python\pythoncore-3.15-64\python.exe"
+          ) else if exist "C:\Users\Usuario\AppData\Local\Programs\Python\Python311\python.exe" (
+            set "PY=C:\Users\Usuario\AppData\Local\Programs\Python\Python311\python.exe"
+          ) else (
+            set "PY=python"
+          )
+          "%PY%" -u clasificador_decisiones.py %EXTRA_ARGS%
+
+      - name: 3. Guardar cambios en GitHub
+        if: success() || failure()
+        shell: cmd
+        run: |
+          set GIT_TERMINAL_PROMPT=0
+          set GCM_INTERACTIVE=never
+          if exist .git\rebase-merge git rebase --abort >nul 2>&1
+          if exist .git\rebase-merge rmdir /s /q .git\rebase-merge
+          if exist .git\rebase-apply git rebase --abort >nul 2>&1
+          if exist .git\rebase-apply rmdir /s /q .git\rebase-apply
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add jurisprudencia_ia.db
+          if exist reporte_jurisprudencia.csv git add reporte_jurisprudencia.csv
+          git diff --staged --quiet
+          if %errorlevel% equ 0 (
+            echo No hay cambios para subir a GitHub.
+            exit /b 0
+          )
+          git commit -m "🏷️ Clasificación automática de tipos de decisión TSJ [skip ci]" || exit /b 1
+          git pull --rebase origin main
+          if %errorlevel% neq 0 (
+            echo Error en git pull --rebase; abortando rebase para no bloquear futuras corridas.
+            git rebase --abort >nul 2>&1
+            if exist .git\rebase-merge rmdir /s /q .git\rebase-merge
+            if exist .git\rebase-apply rmdir /s /q .git\rebase-apply
+            exit /b 1
+          )
+          git push || exit /b 1
