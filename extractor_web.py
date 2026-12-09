@@ -24,7 +24,7 @@ Uso:
     python extractor_web.py --fecha 23/10/2026 # Procesa un solo día específico
     python extractor_web.py --desde 01/10/2026 # Procesa desde una fecha en adelante
     python extractor_web.py --todas            # Procesa todas las fechas publicadas del año
-    python extractor_web.py --historico        # Ejecuta revisión histórica (nulidades 2000-09/2026)
+    python extractor_web.py --historico        # Ejecuta revisión histórica (recursos de interpretación 2000-09/2026)
     python extractor_web.py --reset-fecha      # Reinicia el registro de última fecha actual a cero
     python extractor_web.py --reset-historico  # Reinicia el registro de fecha histórica a cero
     python extractor_web.py --reprocesar-todo  # Reprocesa bloques previamente completados
@@ -91,14 +91,15 @@ SALA_DIR = "scp"          # Subdirectorio en historico.tsj.gob.ve
 SALA_NOMBRE = "Sala de Casación Penal"
 ANO_DEFAULT = "2026"
 
-# ─── Modo Actual vs. Modo Histórico (Nulidades 2000–09/2026) ─────────────────
+# ─── Modo Actual vs. Modo Histórico (Recursos de Interpretación 2000–09/2026) ─
 FECHA_HIST_INICIO = date(2000, 1, 19)
 FECHA_HIST_FIN = date(2026, 9, 30)
 FECHA_ACTUAL_INICIO = date(2026, 10, 1)
 CLAVE_CONTROL_ACTUAL = f"ultima_fecha_procesada_{SALA_ID}"
-CLAVE_CONTROL_HIST = f"ultima_fecha_historica_{SALA_ID}"
-CLAVE_HIST_COMPLETADO = f"historico_completado_{SALA_ID}"
-HIST_MAX_DIAS_POR_RUN = 100
+CLAVE_CONTROL_HIST = f"ultima_fecha_historica_interp_{SALA_ID}"
+CLAVE_HIST_COMPLETADO = f"historico_interp_completado_{SALA_ID}"
+HIST_BLOQUE_PREFIJO = "TSJ_Web_SCP_RI_"
+HIST_MAX_DIAS_POR_RUN = 300
 HIST_MAX_MINUTOS_POR_RUN = 140
 
 # ─── Endpoints API TSJ (Liferay) ─────────────────────────────────────────────
@@ -380,6 +381,43 @@ def extraer_ponente_de_texto(texto, ponente_api=""):
     return ""
 
 
+RE_ENCABEZADO_DECISION = re.compile(
+    r"^(?:[IVXLCDM]+\s*[-.:]?\s*)?(?:DECISI[OÓ]N|DISPOSITIV[OA]|PARTE\s+DISPOSITIV[OA])$",
+    re.IGNORECASE,
+)
+RE_DECISION_COMPACTA = re.compile(
+    r"^(?:DECISI[OÓ]N|DISPOSITIV[OA]|PARTEDISPOSITIV[OA])$",
+    re.IGNORECASE,
+)
+FRASES_CIERRE_DECISION = (
+    "POR LAS RAZONES EXPUESTAS",
+    "POR LAS RAZONES ANTES EXPUESTAS",
+    "POR LAS RAZONES ANTERIORMENTE EXPUESTAS",
+    "POR LAS RAZONES PRECEDENTEMENTE",
+    "POR LOS MOTIVOS EXPUESTOS",
+    "POR LOS MOTIVOS ANTES EXPUESTOS",
+    "POR TODOS LOS RAZONAMIENTOS",
+    "POR LOS RAZONAMIENTOS EXPUESTOS",
+    "POR LOS RAZONAMIENTOS ANTES EXPUESTOS",
+    "POR LOS RAZONAMIENTOS ANTERIORMENTE EXPUESTOS",
+    "ADMINISTRANDO JUSTICIA EN NOMBRE DE LA REPÚBLICA",
+)
+
+
+def _es_encabezado_decision(lines, idx):
+    """Detecta encabezados de DECISIÓN/DISPOSITIVO, incluidos títulos espaciados o partidos."""
+    lu = lines[idx].upper()
+    if RE_ENCABEZADO_DECISION.match(lu):
+        return True
+    if len(lu) <= 25 and RE_DECISION_COMPACTA.match(re.sub(r"\s+", "", lu)):
+        return True
+    if idx + 1 < len(lines) and len(lu) <= 20 and len(lines[idx + 1]) <= 20:
+        comb_compact = re.sub(r"\s+", "", f"{lu}{lines[idx + 1].upper()}")
+        if RE_DECISION_COMPACTA.match(comb_compact):
+            return True
+    return False
+
+
 # ─── Aislamiento del Capítulo Decisorio ──────────────────────────────────────
 def aislar_capitulo_decisorio(texto):
     """
@@ -410,8 +448,7 @@ def aislar_capitulo_decisorio(texto):
     min_search_idx = max(int(total_l * 0.35), 0)
 
     for i in range(total_l - 1, min_search_idx, -1):
-        l_u = lines[i].upper()
-        if re.search(r"^(?:[IVXLCDM]+\s*[-.:]?\s*)?(?:DECISI[OÓ]N|DISPOSITIV[OA]|PARTE\s+DISPOSITIV[OA])$", l_u):
+        if _es_encabezado_decision(lines, i):
             if i > 0 and re.match(r"^[IVXLCDM]+$", lines[i - 1]):
                 idx_final = i - 1
             else:
@@ -422,13 +459,7 @@ def aislar_capitulo_decisorio(texto):
     if idx_final == -1:
         for i in range(total_l - 1, min_search_idx, -1):
             l_u = lines[i].upper()
-            if any(l_u.startswith(p) for p in [
-                "POR LAS RAZONES EXPUESTAS",
-                "POR LAS RAZONES PRECEDENTEMENTE",
-                "POR LOS MOTIVOS EXPUESTOS",
-                "POR LOS MOTIVOS ANTES EXPUESTOS",
-                "ADMINISTRANDO JUSTICIA EN NOMBRE DE LA REPÚBLICA"
-            ]):
+            if any(l_u.startswith(p) for p in FRASES_CIERRE_DECISION):
                 idx_final = i
                 break
 
@@ -448,7 +479,9 @@ def aislar_capitulo_decisorio(texto):
         r"|FUNDAMENTOS?\s+DE\s+LA\s+SALA"
         r"|DE\s+LA\s+FUNDAMENTACI[OÓ]N(?:\s+DEL\s+RECURSO)?"
         r"|(?:DE\s+LA|SOBRE\s+LA)\s+ADMISIBILIDAD"
+        r"|ADMISIBILIDAD\s+DE\s+LA\s+PRETENSI[OÓ]N"
         r"|(?:DE\s+LA|SOBRE\s+LA)\s+PROCEDENCIA(?:\s+DEL\s+AVOCAMIENTO)?"
+        r"|(?:DE\s+LA|SOBRE\s+LA)\s+INTERPRETACI[OÓ]N(?:\s+.{0,45})?"
         r"|NULIDAD(?:\s+DE\s+OFICIO)?"
         r"|DEL\s+FONDO(?:\s+DEL\s+ASUNTO|\s+DE\s+LA\s+CONTROVERSIA)?"
         r"|JUICIO\s+DE\s+LA\s+SALA"
@@ -487,6 +520,9 @@ def aislar_capitulo_decisorio(texto):
                 idx_inicio = i
                 titulo = f"{l} - {sig2}"
                 break
+
+        if l.islower():
+            continue
 
         # Título directo en una línea o combinado en 2 líneas
         if PATRON_TITULO.match(combinada) and not RE_EXCLUIR.search(combinada):
@@ -676,21 +712,14 @@ def _extraer_dispositivo_y_cierre(texto):
     min_idx = max(int(total_l * 0.35), 0)
 
     for i in range(total_l - 1, min_idx, -1):
-        lu = lines[i].upper()
-        if re.search(r"^(?:[IVXLCDM]+\s*[-.:]?\s*)?(?:DECISI[OÓ]N|DISPOSITIV[OA]|PARTE\s+DISPOSITIV[OA])$", lu):
+        if _es_encabezado_decision(lines, i):
             idx_final = i
             break
 
     if idx_final == -1:
         for i in range(total_l - 1, min_idx, -1):
             lu = lines[i].upper()
-            if any(lu.startswith(p) for p in (
-                "POR LAS RAZONES EXPUESTAS",
-                "POR LAS RAZONES PRECEDENTEMENTE",
-                "POR LOS MOTIVOS EXPUESTOS",
-                "POR LOS MOTIVOS ANTES EXPUESTOS",
-                "ADMINISTRANDO JUSTICIA EN NOMBRE DE LA REPÚBLICA",
-            )):
+            if any(lu.startswith(p) for p in FRASES_CIERRE_DECISION):
                 idx_final = i
                 break
 
@@ -724,11 +753,155 @@ def es_sentencia_de_nulidad(decision_resumen, texto=""):
     return False
 
 
+def _norm_sin_acentos(texto):
+    """Normaliza tildes y espacios manteniendo la puntuación para análisis sintáctico."""
+    if not texto:
+        return ""
+    s = unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode("utf-8").lower()
+    return re.sub(r"\s+", " ", s).strip()
+
+
+RE_ES_RECURSO_INTERP = re.compile(
+    r"\b(?:recurso|solicitud|pretension|demanda|accion)\s+"
+    r"(?:extraordinari[oa]\s+|autonom[oa]\s+)?de\s+interpretacion\b"
+)
+RE_TRAMPA_PROCEDENTE_NEG = re.compile(
+    r"\blo\s+procedente(?:\s+y\s+ajustado\s+a\s+derecho)?\s+es\s+declarar\s+"
+    r"(?:inadmisible|iandmisible|improcedente|sin\s+lugar|no\s+ha(?:ber)?\s+lugar|incompetente|desestimad[oa])\b"
+)
+RE_NEG_INTERP_EXPLICITO = re.compile(
+    r"\b(?:inadmisible|iandmisible|inadmisibilidad|improcedente|improcedencia|"
+    r"sin\s+lugar|no\s+ha(?:ber)?\s+lugar|desestima\w*|incompetente|"
+    r"declina\w*\s+la\s+competencia|no\s+es\s+competente|carece\s+de\s+competencia|"
+    r"perdida\s+sobrevenida|decaimiento|homologa\w*\s+el\s+desistimiento|"
+    r"no\s+hay\s+materia\s+sobre\s+la\s+cual\s+decidir|inoficioso|perencion)\b"
+    r"(?:(?![.;]|\bsobreseimiento\b|\bincompatible\b|\bcasacion\s+interpuesto\s+por\b).){0,90}"
+    r"\b(?:(?:recurso|solicitud|pretension|demanda|accion)\s+"
+    r"(?:extraordinari[oa]\s+|autonom[oa]\s+)?de\s+interpretacion|consulta\s+formulada)\b"
+)
+RE_NEG_INTERP_INVERSO = re.compile(
+    r"\b(?:recurso|solicitud|pretension|demanda|accion)\s+"
+    r"(?:extraordinari[oa]\s+|autonom[oa]\s+)?de\s+interpretacion\b"
+    r"(?:(?![.;]).){0,90}"
+    r"\b(?:inadmisible|iandmisible|improcedente|sin\s+lugar|no\s+ha(?:ber)?\s+lugar|desestimad[oa])\b"
+)
+RE_NEG_CORTO = re.compile(
+    r"^\s*(?:se\s+)?(?:declara\s+|declarar\s+)?(?:inadmisible|iandmisible|improcedente|sin\s+lugar|no\s+ha(?:ber)?\s+lugar|incompetente)\b"
+)
+RE_POS_INTERP_DECLARA = re.compile(
+    r"\b(?:declara|declarar|se\s+declara)\s+(?:con\s+lugar|ha\s+lugar|procedente|admisible)\b"
+    r"[^.;]{0,80}"
+    r"\b(?:recurso|solicitud|pretension|demanda|accion)\s+"
+    r"(?:extraordinari[oa]\s+|autonom[oa]\s+)?de\s+interpretacion\b"
+)
+RE_POS_INTERP_RESUELTA = re.compile(
+    r"(?:(?:declara|declarar|queda(?:ndo)?(?:\s+en\s+estos\s+terminos)?)\s+resuelt[oa]\s+"
+    r"(?:la\s+pretension|la\s+solicitud|el\s+recurso|la\s+demanda)"
+    r"(?:\s+con\s+ocasion\s+al\s+recurso)?\s+de\s+interpretacion"
+    r"|queda\s+expuesto\s+el\s+criterio\s+de\s+la\s+sala\s+de\s+casacion\s+penal"
+    r"[^.;]{0,60}\brecurso\s+de\s+interpretacion\b)"
+)
+RE_POS_INTERP_ARTICULO = re.compile(
+    r"(?:proced(?:e|emos|er|iendose)\s+(?:en\s+consecuencia\s+)?(?:a\s+interpretar|al\s+analisis\s+e\s+interpretacion)"
+    r"|habiendose\s+procedido\s+en\s+consecuencia\s+al\s+analisis\s+e\s+interpretacion"
+    r"|(?:^|[.;:]\s*)(?:(?:primero|segundo|tercero)\s*:\s*)?interpreta\s+"
+    r"(?:el\s+contenido\s+y\s+alcance\s+de\s+)?(?:el|los|la|las)\s+articulos?"
+    r"|amplia\s+el\s+criterio\s+jurisprudencial[^.;]{0,50}\barticulos?\b)"
+)
+RE_SOLO_ADMISION_TRAMITE = re.compile(
+    r"\b(?:ordena\s+notificar\s+al\s+fiscal|fija(?:r)?\s+la?\s+audiencia|"
+    r"juzgado\s+de\s+sustanciacion|para\s+su\s+tramitacion|emplaza\w*|"
+    r"admite\s+cuanto\s+ha\s+lugar\s+en\s+derecho|se\s+admite\s+a\s+tramite)\b"
+)
+
+
+def es_candidata_recurso_interpretacion(info):
+    """
+    Filtro previo ligero sobre metadatos de la API TSJ para descartar decisiones
+    que claramente no son recursos de interpretación sin descargar su HTML.
+    """
+    proc_n = _norm_sin_acentos(info.get("procedimiento") or "")
+    resumen_n = _norm_sin_acentos(info.get("decision_resumen") or "")
+    exp_u = (info.get("expediente") or "").strip().upper()
+
+    if "extradici" in proc_n or exp_u.startswith("E") or "extradici" in resumen_n:
+        return False
+
+    if "interpretaci" in proc_n:
+        return True
+
+    if re.match(r"^(?:RI\d|I\d{2}-)", exp_u):
+        return True
+
+    resumen_sin_erronea = re.sub(r"\berronea\s+interpretacion\b", "", resumen_n)
+    if "interpretaci" in resumen_sin_erronea:
+        return True
+
+    if re.search(r"\binterpreta\s+(?:el|los|la|las)\s+articulos?\b", resumen_n):
+        return True
+
+    if proc_n in ("", "-", "sin especificar", "otros", "otro") and resumen_n in ("", "-"):
+        return True
+
+    return False
+
+
+def es_recurso_interpretacion_procedente(info, texto=""):
+    """
+    Determina si la sentencia corresponde a un recurso de interpretación declarado
+    con lugar, procedente o admisible en el que la Sala efectivamente procede a
+    interpretar el artículo solicitado.
+    """
+    proc_n = _norm_sin_acentos(info.get("procedimiento") or "")
+    resumen_n = _norm_sin_acentos(info.get("decision_resumen") or "")
+    exp_u = (info.get("expediente") or "").strip().upper()
+
+    disp, cierre_prev = _extraer_dispositivo_y_cierre(texto)
+    disp_n = _norm_sin_acentos(disp)
+    cierre_n = _norm_sin_acentos(cierre_prev)
+    head_n = _norm_sin_acentos(texto[:2500] if texto else "")
+
+    es_proc_interp = (
+        "interpretaci" in proc_n
+        or bool(re.match(r"^(?:RI\d|I\d{2}-)", exp_u))
+        or bool(RE_ES_RECURSO_INTERP.search(f"{resumen_n} {head_n} {disp_n} {cierre_n}"))
+    )
+    if not es_proc_interp:
+        return False
+
+    # Verificar rechazos explícitos de inadmisibilidad/improcedencia/incompetencia
+    zonas_neg = [disp_n, resumen_n] if disp_n else [resumen_n, cierre_n]
+    for z in zonas_neg:
+        if z and (RE_NEG_INTERP_EXPLICITO.search(z) or RE_NEG_INTERP_INVERSO.search(z)):
+            return False
+
+    disp_clean = RE_TRAMPA_PROCEDENTE_NEG.sub("", disp_n)
+    cierre_clean = RE_TRAMPA_PROCEDENTE_NEG.sub("", cierre_n)
+    resumen_clean = RE_TRAMPA_PROCEDENTE_NEG.sub("", resumen_n)
+
+    tiene_declara = any(RE_POS_INTERP_DECLARA.search(z) for z in (disp_clean, cierre_clean, resumen_clean) if z)
+    tiene_resuelta = any(RE_POS_INTERP_RESUELTA.search(z) for z in (disp_clean, cierre_clean, resumen_clean) if z)
+    tiene_articulo = any(RE_POS_INTERP_ARTICULO.search(z) for z in (disp_clean, cierre_clean, resumen_clean) if z)
+
+    if resumen_n and RE_NEG_CORTO.search(resumen_n) and not (tiene_declara or tiene_resuelta or tiene_articulo):
+        return False
+
+    if not (tiene_declara or tiene_resuelta or tiene_articulo):
+        return False
+
+    # Descartar autos meramente interlocutorios de admisión a trámite sin interpretación de fondo
+    if not (tiene_resuelta or tiene_articulo) and RE_SOLO_ADMISION_TRAMITE.search(disp_clean or cierre_clean):
+        return False
+
+    return True
+
+
 def clasificar_pauta_historica(info, texto=""):
     """
     Pauta exclusiva del modo histórico (19/01/2000 – 30/09/2026):
-      - Solo se procesan sentencias de nulidad.
-      - Se extrae como máximo UNA (1) máxima jurídica por sentencia.
+      - Solo se procesan recursos de interpretación declarados con lugar,
+        procedentes o admisibles en los que la Sala interprete el artículo solicitado.
+      - Se extrae entre 1 y 2 máximas jurídicas como máximo por sentencia.
     """
     proc = (info.get("procedimiento") or "").lower()
     resumen = (info.get("decision_resumen") or "").lower()
@@ -745,17 +918,21 @@ def clasificar_pauta_historica(info, texto=""):
     if not texto:
         return ("SIN_TEXTO", 0, 0, "")
 
-    if not es_sentencia_de_nulidad(info.get("decision_resumen", ""), texto):
-        return ("OMITIDA_NO_NULIDAD", 0, 0, "")
+    if not es_recurso_interpretacion_procedente(info, texto):
+        return ("OMITIDA_NO_INTERPRETACION", 0, 0, "")
 
     instruccion = (
-        "PAUTA OBLIGATORIA DE CANTIDAD (MODO HISTÓRICO - SENTENCIA DE NULIDAD):\n"
-        "Esta sentencia declara o decreta una NULIDAD. Debes extraer COMO MÁXIMO UNA (1) MÁXIMA JURÍDICA: "
-        "únicamente el criterio doctrinario o ratio decidendi más relevante que fundamenta la nulidad. "
-        "Si no sienta doctrina relevante o es puramente formal, devuelve lista vacía []. "
-        "BAJO NINGUNA CIRCUNSTANCIA extraigas más de una (1) máxima."
+        "PAUTA OBLIGATORIA DE CANTIDAD (MODO HISTÓRICO - RECURSO DE INTERPRETACIÓN):\n"
+        "Esta sentencia declara CON LUGAR, PROCEDENTE o ADMISIBLE un recurso de interpretación "
+        "y procede a interpretar el alcance y contenido del artículo solicitado. "
+        "Debes extraer UNA O DOS (1 a 2) MÁXIMAS JURÍDICAS COMO MÁXIMO, enfocadas EXCLUSIVAMENTE "
+        "en el criterio interpretativo sustantivo sentado por la Sala sobre la norma interpretada "
+        "(su sentido, alcance, requisitos o aplicación). Omite fórmulas genéricas de admisibilidad "
+        "y citas textuales de terceros. Si el fallo únicamente admite a trámite sin interpretar el "
+        "artículo o declara inadmisible/improcedente/sin lugar el recurso, devuelve lista vacía []. "
+        "BAJO NINGUNA CIRCUNSTANCIA extraigas más de dos (2) máximas."
     )
-    return ("NULIDAD_HISTORICA", 0, 1, instruccion)
+    return ("INTERPRETACION_HISTORICA", 1, 2, instruccion)
 
 
 # ─── Prompt de Extracción de Máximas ─────────────────────────────────────────
@@ -1374,7 +1551,7 @@ def _reactivar_404_actuales_pendientes(conn):
         print(f"🔄 Se reactivaron {len(ids_reactivar)} sentencia(s) reciente(s) con HTML 404 previo para reintentar.")
 
 
-def _obtener_pendientes_descarga_historicos(conn):
+def _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO):
     """
     Obtiene sentencias históricas (19/01/2000 – 30/09/2026) marcadas como
     'PENDIENTE_DESCARGA' para verificarlas al finalizar el barrido histórico.
@@ -1388,6 +1565,8 @@ def _obtener_pendientes_descarga_historicos(conn):
     por_fecha = {}
     detalles = {}
     for arch, detalle in c.fetchall():
+        if prefijo_archivo and not str(arch).startswith(prefijo_archivo):
+            continue
         f_str, f_dt = _extraer_fecha_de_archivo(arch)
         if not f_dt or f_dt < FECHA_HIST_INICIO or f_dt > FECHA_HIST_FIN:
             continue
@@ -1396,16 +1575,18 @@ def _obtener_pendientes_descarga_historicos(conn):
     return por_fecha, detalles
 
 
-def _obtener_fechas_estado_bloques(conn, fecha_min=None, fecha_max=None):
+def _obtener_fechas_estado_bloques(conn, fecha_min=None, fecha_max=None, prefijo_archivo=None):
     """
     Lee de estado_bloques las fechas con errores activos y las completadas,
-    filtradas opcionalmente al rango [fecha_min, fecha_max] para no mezclar
-    el seguimiento actual con el histórico.
+    filtradas opcionalmente al rango [fecha_min, fecha_max] y prefijo de archivo
+    para no mezclar el seguimiento actual, el de nulidades y el de interpretación.
     """
     c = conn.cursor()
     c.execute("SELECT DISTINCT archivo FROM estado_bloques WHERE estado = 'ERROR'")
     fechas_con_error = set()
     for (arch,) in c.fetchall():
+        if prefijo_archivo and not str(arch).startswith(prefijo_archivo):
+            continue
         f_str, f_dt = _extraer_fecha_de_archivo(arch)
         if not f_dt:
             continue
@@ -1419,6 +1600,8 @@ def _obtener_fechas_estado_bloques(conn, fecha_min=None, fecha_max=None):
     completadas_por_fecha = {}
     for arch, min_est in c.fetchall():
         if min_est != "EXITOSO":
+            continue
+        if prefijo_archivo and not str(arch).startswith(prefijo_archivo):
             continue
         f_str, f_dt = _extraer_fecha_de_archivo(arch)
         if not f_dt:
@@ -1435,19 +1618,21 @@ def _obtener_fechas_estado_bloques(conn, fecha_min=None, fecha_max=None):
 def determinar_dias_historicos(conn, session):
     """
     Determina los días pendientes del modo histórico (19/01/2000 – 30/09/2026)
-    usando su propio cursor paralelo (`ultima_fecha_historica_003`).
+    usando su propio cursor paralelo (`ultima_fecha_historica_interp_003`).
     Si ya concluyó el barrido principal y hay sentencias diferidas con estado
     'PENDIENTE_DESCARGA', programa la fase final de verificación de descargas.
     Retorna (dias_a_procesar, hay_mas_despues).
     """
     if obtener_control(conn, CLAVE_HIST_COMPLETADO) == "1":
-        print("\n✨ La revisión histórica de nulidades (19/01/2000 – 30/09/2026) ya fue completada.")
+        print("\n✨ La revisión histórica de recursos de interpretación (19/01/2000 – 30/09/2026) ya fue completada.")
         return [], False
 
     ultima_hist_str = obtener_control(conn, CLAVE_CONTROL_HIST)
     ultima_hist_dt = parse_fecha(ultima_hist_str) if ultima_hist_str else None
-    fechas_con_error_hist, _ = _obtener_fechas_estado_bloques(conn, FECHA_HIST_INICIO, FECHA_HIST_FIN)
-    pendientes_descarga, _ = _obtener_pendientes_descarga_historicos(conn)
+    fechas_con_error_hist, _ = _obtener_fechas_estado_bloques(
+        conn, FECHA_HIST_INICIO, FECHA_HIST_FIN, prefijo_archivo=HIST_BLOQUE_PREFIJO
+    )
+    pendientes_descarga, _ = _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO)
 
     anio_inicio = FECHA_HIST_INICIO.year
     if ultima_hist_dt:
@@ -1457,10 +1642,10 @@ def determinar_dias_historicos(conn, session):
         anio_inicio = min(anio_inicio, max(FECHA_HIST_INICIO.year, min_err_year))
 
     print("\n" + "=" * 60)
-    print("🕰️  MODO HISTÓRICO DE RESPALDO (SOLO NULIDADES)")
+    print("🕰️  MODO HISTÓRICO DE RESPALDO (SOLO RECURSOS DE INTERPRETACIÓN)")
     print("   Rango histórico: 19/01/2000 al 30/09/2026")
     print(f"   Cursor histórico actual: {ultima_hist_str or 'Inicio (19/01/2000)'}")
-    print("   Regla: Solo sentencias de nulidad · Máximo 1 máxima/sentencia")
+    print("   Regla: Recursos de interpretación con lugar/procedentes/admisibles · 1 a 2 máximas/sentencia")
     if fechas_con_error_hist:
         print(f"   🔄 Fechas históricas con error previo: {', '.join(sorted(fechas_con_error_hist))}")
     if pendientes_descarga:
@@ -1682,7 +1867,7 @@ def determinar_dias_a_procesar(conn, session, args):
         return dias_finales, False, False
 
     print(f"\n✨ ¡Estás al día en sentencias nuevas! No hay publicaciones posteriores al {ultima_fecha_str}.")
-    print("   Pasando automáticamente a la revisión histórica de nulidades (19/01/2000 – 30/09/2026)...")
+    print("   Pasando automáticamente a la revisión histórica de recursos de interpretación (19/01/2000 – 30/09/2026)...")
     dias_hist, hay_mas_hist = determinar_dias_historicos(conn, session)
     return dias_hist, True, hay_mas_hist
 
@@ -1700,7 +1885,7 @@ def _procesar_lote_dias(
     reprocess_all,
     start_time,
 ):
-    """Procesa una lista de días (en modo actual o en modo histórico de nulidades)."""
+    """Procesa una lista de días (en modo actual o en modo histórico de recursos de interpretación)."""
     ins_total = 0
     upd_total = 0
     dup_total = 0
@@ -1712,7 +1897,10 @@ def _procesar_lote_dias(
     limite_diario_alcanzado = False
     tiempo_limite_alcanzado = False
     bloqueo_avance_control = False
-    _, detalles_pendientes = _obtener_pendientes_descarga_historicos(conn) if modo_historico else ({}, {})
+    _, detalles_pendientes = (
+        _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO)
+        if modo_historico else ({}, {})
+    )
 
     for dia_idx, dia_info in enumerate(dias_a_procesar, 1):
         if limite_diario_alcanzado or tiempo_limite_alcanzado:
@@ -1728,7 +1916,7 @@ def _procesar_lote_dias(
         if es_reintento_descarga:
             modo_etiqueta = "HISTÓRICO · VERIFICACIÓN DESCARGAS"
         elif modo_historico:
-            modo_etiqueta = "HISTÓRICO NULIDADES"
+            modo_etiqueta = "HISTÓRICO INTERPRETACIÓN"
         else:
             modo_etiqueta = "ACTUAL"
         print(f"\n{'━' * 60}")
@@ -1758,6 +1946,7 @@ def _procesar_lote_dias(
         print(f"   📥 Sentencias listadas para este día: {len(sentencias)}")
 
         hubo_errores_graves_en_dia = False
+        omitidas_prefiltro = 0
 
         for idx, info in enumerate(sentencias, 1):
             if limite_diario_alcanzado or tiempo_limite_alcanzado:
@@ -1772,8 +1961,17 @@ def _procesar_lote_dias(
             url = info["url"]
             ponente = info["ponente"]
             archivo_id = f"TSJ_Web_SCP_{numero}_{fecha_str.replace('/', '-')}"
+            bloque_id = (
+                f"{HIST_BLOQUE_PREFIJO}{numero}_{fecha_str.replace('/', '-')}"
+                if modo_historico else archivo_id
+            )
 
-            if es_reintento_descarga and archivo_id not in solo_archivos:
+            if es_reintento_descarga and bloque_id not in solo_archivos:
+                continue
+
+            if modo_historico and not es_reintento_descarga and not es_candidata_recurso_interpretacion(info):
+                omitidas_prefiltro += 1
+                sentencias_total += 1
                 continue
 
             print(f"\n  📖 [{idx}/{len(sentencias)}] Sentencia N° {numero} del {fecha_str}")
@@ -1786,7 +1984,7 @@ def _procesar_lote_dias(
             cat_pre, _, _, _ = clasificar_pauta_decision(info)
             if cat_pre == "EXTRADICION":
                 print("     🚫 Decisión de Extradición: se omite la extracción según directriz (0 máximas).")
-                guardar_estado_bloque(conn, archivo_id, 1, 1, "EXITOSO", 0, "Omitida: Extradición")
+                guardar_estado_bloque(conn, bloque_id, 1, 1, "EXITOSO", 0, "Omitida: Extradición")
                 sentencias_total += 1
                 continue
 
@@ -1796,7 +1994,7 @@ def _procesar_lote_dias(
             if not texto:
                 if modo_historico:
                     if es_reintento_descarga:
-                        detalle_prev = detalles_pendientes.get(archivo_id, "")
+                        detalle_prev = detalles_pendientes.get(bloque_id, "")
                         m_int = re.search(r"\[intento (\d+)/(\d+)\]", detalle_prev)
                         intento_actual = (int(m_int.group(1)) if m_int else 0) + 1
                         if status_code in (200, 404, 410) or intento_actual >= 3:
@@ -1806,14 +2004,14 @@ def _procesar_lote_dias(
                             )
                             print(f"⚠ Sigue sin texto tras verificación ({motivo}); se omite definitivamente.", flush=True)
                             guardar_estado_bloque(
-                                conn, archivo_id, 1, 1, "EXITOSO", 0,
+                                conn, bloque_id, 1, 1, "EXITOSO", 0,
                                 f"Omitida tras reintento: {motivo}",
                             )
                             sentencias_total += 1
                         else:
                             print(f"⚠ Error temporal (HTTP {status_code or 'red'}); queda pendiente (intento {intento_actual}/3).", flush=True)
                             guardar_estado_bloque(
-                                conn, archivo_id, 1, 1, "PENDIENTE_DESCARGA", 0,
+                                conn, bloque_id, 1, 1, "PENDIENTE_DESCARGA", 0,
                                 f"Error temporal HTTP {status_code or 'red'} [intento {intento_actual}/3]",
                             )
                     else:
@@ -1826,13 +2024,13 @@ def _procesar_lote_dias(
                         else:
                             print(f"⚠ No se pudo descargar (HTTP {status_code or 'red'}); diferida para verificar al finalizar histórico.", flush=True)
                             detalle_pend = f"Error descarga HTTP {status_code or 'red'} [intento 0/3]"
-                        guardar_estado_bloque(conn, archivo_id, 1, 1, "PENDIENTE_DESCARGA", 0, detalle_pend)
+                        guardar_estado_bloque(conn, bloque_id, 1, 1, "PENDIENTE_DESCARGA", 0, detalle_pend)
                         sentencias_total += 1
                 else:
                     if status_code == 404:
                         print("⏳ HTML aún no publicado (404) en TSJ; queda pendiente para reintento.", flush=True)
                         guardar_estado_bloque(
-                            conn, archivo_id, 1, 1, "ERROR", 0,
+                            conn, bloque_id, 1, 1, "ERROR", 0,
                             "HTML 404 pendiente (esperando publicación en TSJ)",
                         )
                         hubo_errores_graves_en_dia = True
@@ -1853,19 +2051,19 @@ def _procesar_lote_dias(
                 categoria, min_m, max_m, instruccion_pauta = clasificar_pauta_historica(info, texto)
                 if categoria == "EXTRADICION":
                     print("     🚫 Decisión de Extradición: se omite (0 máximas).")
-                    guardar_estado_bloque(conn, archivo_id, 1, 1, "EXITOSO", 0, "Omitida: Extradición")
+                    guardar_estado_bloque(conn, bloque_id, 1, 1, "EXITOSO", 0, "Omitida: Extradición")
                     sentencias_total += 1
                     continue
-                if categoria == "OMITIDA_NO_NULIDAD":
-                    print("     ⏭️  No es sentencia de nulidad: se omite (modo histórico).")
-                    guardar_estado_bloque(conn, archivo_id, 1, 1, "EXITOSO", 0, "Omitida: No es nulidad")
+                if categoria == "OMITIDA_NO_INTERPRETACION":
+                    print("     ⏭️  No es recurso de interpretación procedente/con lugar: se omite (modo histórico).")
+                    guardar_estado_bloque(conn, bloque_id, 1, 1, "EXITOSO", 0, "Omitida: Interpretación no procedente")
                     sentencias_total += 1
                     continue
             else:
                 categoria, min_m, max_m, instruccion_pauta = clasificar_pauta_decision(info, texto)
                 if categoria == "EXTRADICION":
                     print("     🚫 Decisión de Extradición: se omite la extracción según directriz (0 máximas).")
-                    guardar_estado_bloque(conn, archivo_id, 1, 1, "EXITOSO", 0, "Omitida: Extradición")
+                    guardar_estado_bloque(conn, bloque_id, 1, 1, "EXITOSO", 0, "Omitida: Extradición")
                     sentencias_total += 1
                     continue
 
@@ -1877,7 +2075,7 @@ def _procesar_lote_dias(
 
             chunks = chunk_text(texto_decisorio)
             total_chunks = len(chunks)
-            pendientes = obtener_bloques_a_procesar(conn, archivo_id, total_chunks, reprocess_all)
+            pendientes = obtener_bloques_a_procesar(conn, bloque_id, total_chunks, reprocess_all)
 
             print(f"     📄 Bloques: {total_chunks} total, {len(pendientes)} pendiente(s)", flush=True)
 
@@ -1891,7 +2089,7 @@ def _procesar_lote_dias(
             for count, c_num in enumerate(pendientes, 1):
                 if max_m > 0 and len(maximas_sentencia) >= max_m:
                     print(f"     ⏩ Cuota alcanzada ({len(maximas_sentencia)}/{max_m} máximas). Omitiendo bloque {c_num}.", flush=True)
-                    guardar_estado_bloque(conn, archivo_id, c_num, total_chunks, "EXITOSO", 0, "Cuota alcanzada")
+                    guardar_estado_bloque(conn, bloque_id, c_num, total_chunks, "EXITOSO", 0, "Cuota alcanzada")
                     continue
 
                 chunk = chunks[c_num - 1]
@@ -1907,11 +2105,11 @@ def _procesar_lote_dias(
                     print(f"\n     🛑 {e}", flush=True)
                     limite_diario_alcanzado = True
                     hubo_errores_graves_en_dia = True
-                    guardar_estado_bloque(conn, archivo_id, c_num, total_chunks, "ERROR", 0, str(e))
+                    guardar_estado_bloque(conn, bloque_id, c_num, total_chunks, "ERROR", 0, str(e))
                     break
 
                 if ok:
-                    guardar_estado_bloque(conn, archivo_id, c_num, total_chunks, "EXITOSO", len(maximas))
+                    guardar_estado_bloque(conn, bloque_id, c_num, total_chunks, "EXITOSO", len(maximas))
                     print(f"✔ ({len(maximas)} máximas)", flush=True)
                     if maximas:
                         for m in maximas:
@@ -1923,7 +2121,7 @@ def _procesar_lote_dias(
                         dup_total += d
                         maximas_sentencia.extend(maximas)
                 else:
-                    guardar_estado_bloque(conn, archivo_id, c_num, total_chunks, "ERROR", 0, err)
+                    guardar_estado_bloque(conn, bloque_id, c_num, total_chunks, "ERROR", 0, err)
                     bloques_error.append(c_num)
                     print(f"✘ {err[:60]}...", flush=True)
 
@@ -1952,11 +2150,11 @@ def _procesar_lote_dias(
                         print(f"\n     🛑 {e}", flush=True)
                         limite_diario_alcanzado = True
                         hubo_errores_graves_en_dia = True
-                        guardar_estado_bloque(conn, archivo_id, r, total_chunks, "ERROR", 0, str(e))
+                        guardar_estado_bloque(conn, bloque_id, r, total_chunks, "ERROR", 0, str(e))
                         break
 
                     if ok:
-                        guardar_estado_bloque(conn, archivo_id, r, total_chunks, "EXITOSO", len(maximas))
+                        guardar_estado_bloque(conn, bloque_id, r, total_chunks, "EXITOSO", len(maximas))
                         print(f"✔ RECUPERADO ({len(maximas)} máximas)", flush=True)
                         bloques_error.remove(r)
                         if maximas:
@@ -1969,20 +2167,31 @@ def _procesar_lote_dias(
                             dup_total += d
                             maximas_sentencia.extend(maximas)
                     else:
-                        guardar_estado_bloque(conn, archivo_id, r, total_chunks, "ERROR", 0, err)
+                        guardar_estado_bloque(conn, bloque_id, r, total_chunks, "ERROR", 0, err)
                         print("✘ Fallido.", flush=True)
                         hubo_errores_graves_en_dia = True
                     time.sleep(3)
 
             sentencias_total += 1
 
+        if omitidas_prefiltro > 0:
+            print(f"   ⏭️  {omitidas_prefiltro} sentencia(s) omitida(s) por pre-filtro (no son recursos de interpretación).")
+
         # Al completar el día, verificar si quedan errores pendientes en este día
         fecha_sufijo_guion = fecha_str.replace("/", "-")
         c = conn.cursor()
-        c.execute(
-            "SELECT count(*) FROM estado_bloques WHERE (archivo LIKE ? OR archivo LIKE ?) AND estado = 'ERROR'",
-            (f"%{fecha_str}%", f"%{fecha_sufijo_guion}%")
-        )
+        if modo_historico:
+            c.execute(
+                "SELECT count(*) FROM estado_bloques "
+                "WHERE archivo LIKE ? AND (archivo LIKE ? OR archivo LIKE ?) AND estado = 'ERROR'",
+                (f"{HIST_BLOQUE_PREFIJO}%", f"%{fecha_str}%", f"%{fecha_sufijo_guion}%")
+            )
+        else:
+            c.execute(
+                "SELECT count(*) FROM estado_bloques "
+                "WHERE archivo NOT LIKE ? AND (archivo LIKE ? OR archivo LIKE ?) AND estado = 'ERROR'",
+                (f"{HIST_BLOQUE_PREFIJO}%", f"%{fecha_str}%", f"%{fecha_sufijo_guion}%")
+            )
         errores_restantes = c.fetchone()[0]
 
         if errores_restantes == 0 and not hubo_errores_graves_en_dia and not limite_diario_alcanzado and not tiempo_limite_alcanzado:
@@ -2003,7 +2212,8 @@ def _procesar_lote_dias(
             print(f"     El control ({clave_control}) NO avanza para retomarlo en la próxima ejecución.")
 
     pendientes_descarga_restantes, _ = (
-        _obtener_pendientes_descarga_historicos(conn) if modo_historico else ({}, {})
+        _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO)
+        if modo_historico else ({}, {})
     )
     if (
         modo_historico
@@ -2056,12 +2266,12 @@ def main():
     session = requests.Session()
     session.verify = False
 
-    # 1) Determinar días a procesar (modo actual o respaldo histórico de nulidades)
+    # 1) Determinar días a procesar (modo actual o respaldo histórico de recursos de interpretación)
     dias_a_procesar, modo_historico, hay_mas_historico = determinar_dias_a_procesar(conn, session, args)
 
     if not dias_a_procesar:
         if modo_historico and not hay_mas_historico and obtener_control(conn, CLAVE_HIST_COMPLETADO) != "1":
-            pend_hist, _ = _obtener_pendientes_descarga_historicos(conn)
+            pend_hist, _ = _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO)
             if not pend_hist:
                 guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
         conn.close()
@@ -2110,7 +2320,7 @@ def main():
         dias_a_procesar, modo_historico, hay_mas_historico, reprocess_all, start_time,
     )
     _acumular(res)
-    modo_resumen = "HISTÓRICO NULIDADES" if modo_historico else "ACTUAL"
+    modo_resumen = "HISTÓRICO INTERPRETACIÓN" if modo_historico else "ACTUAL"
     ejecuto_historico = modo_historico
     bloqueo_hist = res["bloqueo_avance"] if modo_historico else False
 
@@ -2123,7 +2333,7 @@ def main():
         and not limite_diario_alcanzado
     ):
         print("\n⏳ Las sentencias actuales aún no tienen HTML disponible en el TSJ; quedan pendientes para la próxima corrida.")
-        print("   Pasando al modo histórico de nulidades (19/01/2000 – 30/09/2026) para aprovechar la ejecución...")
+        print("   Pasando al modo histórico de recursos de interpretación (19/01/2000 – 30/09/2026) para aprovechar la ejecución...")
         dias_hist, hay_mas_hist = determinar_dias_historicos(conn, session)
         if dias_hist:
             res_hist = _procesar_lote_dias(
@@ -2131,11 +2341,11 @@ def main():
                 dias_hist, True, hay_mas_hist, reprocess_all, start_time,
             )
             _acumular(res_hist)
-            modo_resumen = "ACTUAL + HISTÓRICO NULIDADES"
+            modo_resumen = "ACTUAL + HISTÓRICO INTERPRETACIÓN"
             ejecuto_historico = True
             bloqueo_hist = res_hist["bloqueo_avance"]
         elif not hay_mas_hist and obtener_control(conn, CLAVE_HIST_COMPLETADO) != "1":
-            pend_hist, _ = _obtener_pendientes_descarga_historicos(conn)
+            pend_hist, _ = _obtener_pendientes_descarga_historicos(conn, prefijo_archivo=HIST_BLOQUE_PREFIJO)
             if not pend_hist:
                 guardar_control(conn, CLAVE_HIST_COMPLETADO, "1")
 
