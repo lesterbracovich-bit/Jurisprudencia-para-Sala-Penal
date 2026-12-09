@@ -602,6 +602,15 @@ def main():
         st.warning("⚠️ No se encontró la base de datos `jurisprudencia_ia.db` o aún no contiene registros. Ejecuta `extractor.py` primero.")
         st.stop()
 
+    if "filtro_tipo_decision" not in st.session_state:
+        st.session_state["filtro_tipo_decision"] = "Todos"
+
+    def _on_change_sb_tipo():
+        st.session_state["filtro_tipo_decision"] = st.session_state.get("sb_tipo_decision") or "Todos"
+
+    def _on_change_pills_tipo():
+        st.session_state["filtro_tipo_decision"] = st.session_state.get("pills_tipo_decision") or "Todos"
+
     # ─── Barra lateral de Filtros y Estadísticas ──────────────────────────────
     with st.sidebar:
         st.header("🔍 Filtros de Búsqueda")
@@ -611,18 +620,31 @@ def main():
         opciones_sala = ["Todas las Salas"] + salas_disponibles
         sala_seleccionada = st.selectbox("Seleccione la Sala:", opciones_sala)
 
-        # Filtro por Tipo de Decisión
-        tipos_presentes = {str(t).strip() for t in df["tipo_decision"].dropna().unique() if str(t).strip()}
+        df_base_sala = df if sala_seleccionada == "Todas las Salas" else df[df["sala"] == sala_seleccionada]
+        conteo_por_tipo = df_base_sala["tipo_decision"].value_counts().to_dict()
+        tipos_presentes = {str(t).strip() for t in conteo_por_tipo.keys() if str(t).strip()}
         tipos_disponibles = [t for t in TIPOS_DECISION_ORDEN if t in tipos_presentes] + sorted(
             t for t in tipos_presentes if t not in TIPOS_DECISION_ORDEN
         )
-        tipos_seleccionados = st.multiselect(
+
+        if (
+            st.session_state["filtro_tipo_decision"] != "Todos"
+            and st.session_state["filtro_tipo_decision"] not in tipos_disponibles
+        ):
+            st.session_state["filtro_tipo_decision"] = "Todos"
+
+        st.session_state["sb_tipo_decision"] = st.session_state["filtro_tipo_decision"]
+        st.selectbox(
             "Tipo de decisión:",
-            options=tipos_disponibles,
-            default=[],
-            placeholder="Todos los tipos de decisión",
+            options=["Todos"] + tipos_disponibles,
+            key="sb_tipo_decision",
+            on_change=_on_change_sb_tipo,
+            format_func=lambda t: (
+                f"Todos ({len(df_base_sala)})" if t == "Todos" else f"{t} ({conteo_por_tipo.get(t, 0)})"
+            ),
             help="Filtra criterios según el tipo de fallo o procedimiento (nulidades, manifiestamente infundado, recurso de interpretación, inadmisible, etc.).",
         )
+        tipo_seleccionado = st.session_state["filtro_tipo_decision"]
 
         # Filtro por Texto / Palabras Clave
         busqueda_lateral = st.text_input(
@@ -656,8 +678,8 @@ def main():
             df_filtrado = df_filtrado[df_filtrado["sala"] == sala_seleccionada]
 
         # Filtro por tipo de decisión
-        if tipos_seleccionados:
-            df_filtrado = df_filtrado[df_filtrado["tipo_decision"].isin(tipos_seleccionados)]
+        if tipo_seleccionado != "Todos":
+            df_filtrado = df_filtrado[df_filtrado["tipo_decision"] == tipo_seleccionado]
 
         # Filtro por palabra clave (barra lateral)
         if busqueda_lateral.strip():
@@ -680,7 +702,7 @@ def main():
         hay_filtro = (
             bool(busqueda_lateral.strip())
             or (sala_seleccionada != "Todas las Salas")
-            or bool(tipos_seleccionados)
+            or (tipo_seleccionado != "Todos")
         )
         cant_hallazgos = len(df_filtrado)
 
@@ -715,9 +737,21 @@ def main():
             st.markdown(f"- **{s_nombre}:** {s_cant}")
 
         with st.expander("⚖️ Distribución por Tipo de Decisión", expanded=False):
-            dist_dec = df["tipo_decision"].value_counts()
+            if tipo_seleccionado != "Todos":
+                if st.button("✖ Ver todos los tipos", key="btn_reset_tipo_sidebar", use_container_width=True):
+                    st.session_state["filtro_tipo_decision"] = "Todos"
+                    st.rerun()
+            dist_dec = df_base_sala["tipo_decision"].value_counts()
             for t_nombre, t_cant in dist_dec.items():
-                st.markdown(f"- **{t_nombre}:** {t_cant}")
+                es_activo = tipo_seleccionado == t_nombre
+                if st.button(
+                    f"{t_nombre} ({t_cant})",
+                    key=f"btn_dist_tipo_{t_nombre}",
+                    type="primary" if es_activo else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state["filtro_tipo_decision"] = "Todos" if es_activo else t_nombre
+                    st.rerun()
 
         st.divider()
 
@@ -757,6 +791,35 @@ def main():
         hay_filtro = True
         cant_hallazgos = len(df_filtrado)
 
+    # ─── Filtro rápido de 1 clic por Tipo de Decisión ────────────────────────
+    st.session_state["pills_tipo_decision"] = st.session_state["filtro_tipo_decision"]
+    if hasattr(st, "pills"):
+        st.pills(
+            "⚖️ Filtrar por tipo de decisión:",
+            options=["Todos"] + tipos_disponibles,
+            selection_mode="single",
+            format_func=lambda t: (
+                f"Todos ({len(df_base_sala)})" if t == "Todos" else f"{t} ({conteo_por_tipo.get(t, 0)})"
+            ),
+            key="pills_tipo_decision",
+            on_change=_on_change_pills_tipo,
+        )
+    else:
+        st.markdown("**⚖️ Filtrar por tipo de decisión:**")
+        opciones_pills = ["Todos"] + tipos_disponibles
+        cols_pills = st.columns(min(4, max(1, len(opciones_pills))))
+        for idx_p, op in enumerate(opciones_pills):
+            lbl = f"Todos ({len(df_base_sala)})" if op == "Todos" else f"{op} ({conteo_por_tipo.get(op, 0)})"
+            with cols_pills[idx_p % len(cols_pills)]:
+                if st.button(
+                    lbl,
+                    key=f"btn_pill_fallback_{op}",
+                    type="primary" if tipo_seleccionado == op else "secondary",
+                    use_container_width=True,
+                ):
+                    st.session_state["filtro_tipo_decision"] = op
+                    st.rerun()
+
     # ─── Control de Paginación y Estado ──────────────────────────────────────
     if "pagina_actual" not in st.session_state:
         st.session_state["pagina_actual"] = 1
@@ -764,7 +827,7 @@ def main():
     # Resetear a página 1 si cambian los filtros, búsqueda u orden
     firma_filtro = (
         sala_seleccionada,
-        tuple(tipos_seleccionados),
+        tipo_seleccionado,
         busqueda_lateral.strip(),
         busqueda_principal.strip(),
         orden_opcion,
