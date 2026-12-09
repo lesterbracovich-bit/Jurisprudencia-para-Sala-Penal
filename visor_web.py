@@ -104,6 +104,38 @@ st.markdown(
         border-radius: 6px;
         display: inline-block;
     }
+    .badge-decision {
+        font-size: 0.86rem;
+        font-weight: 700;
+        padding: 3px 10px;
+        border-radius: 6px;
+        display: inline-block;
+        color: var(--text-color) !important;
+    }
+    .badge-dec-nulidad {
+        background-color: rgba(220, 38, 38, 0.14) !important;
+        border: 1px solid #dc2626 !important;
+    }
+    .badge-dec-interp {
+        background-color: rgba(124, 58, 237, 0.14) !important;
+        border: 1px solid #7c3aed !important;
+    }
+    .badge-dec-conlugar {
+        background-color: rgba(5, 150, 105, 0.14) !important;
+        border: 1px solid #059669 !important;
+    }
+    .badge-dec-infundado {
+        background-color: rgba(217, 119, 6, 0.14) !important;
+        border: 1px solid #d97706 !important;
+    }
+    .badge-dec-inadmisible {
+        background-color: rgba(100, 116, 139, 0.16) !important;
+        border: 1px solid #64748b !important;
+    }
+    .badge-dec-otro {
+        background-color: rgba(37, 99, 235, 0.12) !important;
+        border: 1px solid #3b82f6 !important;
+    }
     .ratif-box {
         background-color: rgba(59, 130, 246, 0.10) !important;
         border-left: 3px solid #2563eb !important;
@@ -236,6 +268,9 @@ def load_data():
     if "enlace" not in cols:
         cursor.execute("ALTER TABLE sentencias ADD COLUMN enlace TEXT DEFAULT ''")
         conn.commit()
+    if "tipo_decision" not in cols:
+        cursor.execute("ALTER TABLE sentencias ADD COLUMN tipo_decision TEXT DEFAULT ''")
+        conn.commit()
 
     query = """
         SELECT 
@@ -248,7 +283,8 @@ def load_data():
             COALESCE(contenido_citado, '') AS contenido_citado,
             COALESCE(ratificaciones, '') AS ratificaciones,
             COALESCE(archivo_origen, '') AS archivo_origen,
-            COALESCE(enlace, '') AS enlace
+            COALESCE(enlace, '') AS enlace,
+            COALESCE(NULLIF(TRIM(tipo_decision), ''), 'Sin clasificar') AS tipo_decision
         FROM sentencias
         ORDER BY id DESC
     """
@@ -305,6 +341,37 @@ def get_sala_badge_class(sala: str) -> str:
     elif "plena" in sala_lower:
         return "badge-plena"
     return "badge-sala-default"
+
+
+TIPOS_DECISION_ORDEN = (
+    "Recurso de Interpretación",
+    "Nulidad / Nulidad de oficio",
+    "Avocamiento",
+    "Radicación",
+    "Conflicto de Competencia",
+    "Con Lugar",
+    "Manifiestamente infundado (Desestimado)",
+    "Inadmisible",
+    "Sin Lugar",
+    "Otros / Doctrina general",
+    "Sin clasificar",
+)
+
+
+def get_decision_badge_class(tipo_decision: str) -> str:
+    """Devuelve la clase CSS acorde al tipo de decisión."""
+    t = str(tipo_decision or "").lower()
+    if "nulidad" in t:
+        return "badge-dec-nulidad"
+    if "interpretaci" in t:
+        return "badge-dec-interp"
+    if "con lugar" in t:
+        return "badge-dec-conlugar"
+    if "manifiestamente" in t or "desestimado" in t:
+        return "badge-dec-infundado"
+    if "inadmisible" in t or "sin lugar" in t:
+        return "badge-dec-inadmisible"
+    return "badge-dec-otro"
 
 
 def _codificar_b64(texto: str) -> str:
@@ -544,6 +611,19 @@ def main():
         opciones_sala = ["Todas las Salas"] + salas_disponibles
         sala_seleccionada = st.selectbox("Seleccione la Sala:", opciones_sala)
 
+        # Filtro por Tipo de Decisión
+        tipos_presentes = {str(t).strip() for t in df["tipo_decision"].dropna().unique() if str(t).strip()}
+        tipos_disponibles = [t for t in TIPOS_DECISION_ORDEN if t in tipos_presentes] + sorted(
+            t for t in tipos_presentes if t not in TIPOS_DECISION_ORDEN
+        )
+        tipos_seleccionados = st.multiselect(
+            "Tipo de decisión:",
+            options=tipos_disponibles,
+            default=[],
+            placeholder="Todos los tipos de decisión",
+            help="Filtra criterios según el tipo de fallo o procedimiento (nulidades, manifiestamente infundado, recurso de interpretación, inadmisible, etc.).",
+        )
+
         # Filtro por Texto / Palabras Clave
         busqueda_lateral = st.text_input(
             "Buscar en extractos o citas:",
@@ -575,6 +655,10 @@ def main():
         if sala_seleccionada != "Todas las Salas":
             df_filtrado = df_filtrado[df_filtrado["sala"] == sala_seleccionada]
 
+        # Filtro por tipo de decisión
+        if tipos_seleccionados:
+            df_filtrado = df_filtrado[df_filtrado["tipo_decision"].isin(tipos_seleccionados)]
+
         # Filtro por palabra clave (barra lateral)
         if busqueda_lateral.strip():
             termino = busqueda_lateral.strip().lower()
@@ -593,7 +677,11 @@ def main():
         )
 
         # ─── Panel de Resultados en la Barra Lateral ──────────────────────────
-        hay_filtro = bool(busqueda_lateral.strip()) or (sala_seleccionada != "Todas las Salas")
+        hay_filtro = (
+            bool(busqueda_lateral.strip())
+            or (sala_seleccionada != "Todas las Salas")
+            or bool(tipos_seleccionados)
+        )
         cant_hallazgos = len(df_filtrado)
 
         if hay_filtro:
@@ -625,6 +713,11 @@ def main():
         distribucion = df["sala"].value_counts()
         for s_nombre, s_cant in distribucion.items():
             st.markdown(f"- **{s_nombre}:** {s_cant}")
+
+        with st.expander("⚖️ Distribución por Tipo de Decisión", expanded=False):
+            dist_dec = df["tipo_decision"].value_counts()
+            for t_nombre, t_cant in dist_dec.items():
+                st.markdown(f"- **{t_nombre}:** {t_cant}")
 
         st.divider()
 
@@ -669,7 +762,14 @@ def main():
         st.session_state["pagina_actual"] = 1
 
     # Resetear a página 1 si cambian los filtros, búsqueda u orden
-    firma_filtro = (sala_seleccionada, busqueda_lateral.strip(), busqueda_principal.strip(), orden_opcion, str(limite_opcion))
+    firma_filtro = (
+        sala_seleccionada,
+        tuple(tipos_seleccionados),
+        busqueda_lateral.strip(),
+        busqueda_principal.strip(),
+        orden_opcion,
+        str(limite_opcion),
+    )
     if st.session_state.get("ultima_firma_filtro") != firma_filtro:
         st.session_state["pagina_actual"] = 1
         st.session_state["ultima_firma_filtro"] = firma_filtro
@@ -757,6 +857,7 @@ def main():
         ratificaciones = row.get("ratificaciones", "") or ""
         archivo = row["archivo_origen"]
         enlace = str(row.get("enlace", "") or "").strip()
+        tipo_decision = str(row.get("tipo_decision", "") or "").strip()
 
         # Tarjeta limpia con borde
         with st.container(border=True):
@@ -787,16 +888,22 @@ def main():
                     unsafe_allow_html=True,
                 )
 
-            # Etiqueta de Tema / Punto Jurídico (si está definido)
+            # Etiqueta de Tema / Punto Jurídico y Tipo de Decisión
+            badges_meta = []
             if tema.strip():
+                badges_meta.append(
+                    f'<span class="badge-tema">📌 <strong>Punto Jurídico:</strong> {html.escape(tema.strip())}</span>'
+                )
+            if tipo_decision and tipo_decision != "Sin clasificar":
+                dec_cls = get_decision_badge_class(tipo_decision)
+                badges_meta.append(
+                    f'<span class="badge-decision {dec_cls}">⚖️ <strong>Tipo de fallo:</strong> {html.escape(tipo_decision)}</span>'
+                )
+            if badges_meta:
                 st.markdown(
-                    f"""
-                    <div style="margin-top: 6px; margin-bottom: 8px;">
-                        <span class="badge-tema">
-                            📌 <strong>Punto Jurídico:</strong> {tema}
-                        </span>
-                    </div>
-                    """,
+                    '<div style="margin-top: 6px; margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">'
+                    + "".join(badges_meta)
+                    + "</div>",
                     unsafe_allow_html=True,
                 )
 

@@ -687,7 +687,9 @@ def clasificar_pauta_decision(info, texto=""):
 
 
 RE_NEG_NULIDAD = re.compile(
-    r"\b(?:sin lugar|inadmisible|improcedente|niega|desestima|no procede|no ha lugar)\b[^.]{0,80}\b(?:nulidad|anulaci[oó]n|casaci[oó]n\s+de\s+oficio)\b",
+    r"\b(?:sin lugar|inadmisible|improcedente|niega|desestima|no procede|no ha lugar)\b"
+    r"(?:(?![.;]|\b(?:decreta\w*|anula\w*|y\s+de\s+oficio|y\s+declara\w*|se\s+anula)\b).){0,80}"
+    r"\b(?:nulidad|anulaci[oó]n|casaci[oó]n\s+de\s+oficio)\b",
     re.IGNORECASE,
 )
 RE_POS_DISPOSITIVO_NULIDAD = re.compile(
@@ -935,6 +937,155 @@ def clasificar_pauta_historica(info, texto=""):
     return ("INTERPRETACION_HISTORICA", 1, 2, instruccion)
 
 
+# ─── Clasificación Canónica para Filtro del Visor (`tipo_decision`) ──────────
+TIPOS_DECISION_ORDEN = (
+    "Recurso de Interpretación",
+    "Nulidad / Nulidad de oficio",
+    "Avocamiento",
+    "Radicación",
+    "Conflicto de Competencia",
+    "Con Lugar",
+    "Manifiestamente infundado (Desestimado)",
+    "Inadmisible",
+    "Sin Lugar",
+    "Otros / Doctrina general",
+)
+
+
+def determinar_tipo_decision(info, texto=""):
+    """
+    Clasifica la sentencia en una categoría canónica de `TIPOS_DECISION_ORDEN`
+    a partir de los metadatos oficiales de la API TSJ y, si está disponible,
+    del dispositivo de la sentencia.
+    """
+    proc_n = _norm_sin_acentos(info.get("procedimiento") or "")
+    resumen_raw = info.get("decision_resumen") or ""
+    resumen_n = _norm_sin_acentos(resumen_raw)
+    exp_u = (info.get("expediente") or "").strip().upper()
+
+    disp, _ = _extraer_dispositivo_y_cierre(texto) if texto else ("", "")
+    disp_n = _norm_sin_acentos(disp)
+    corpus_dec = f"{resumen_n} {disp_n}".strip()
+
+    resumen_sin_erronea = re.sub(r"\berronea\s+interpretacion\b", "", resumen_n)
+    if (
+        "interpretaci" in proc_n
+        or re.match(r"^(?:RI\d|I\d{2}-)", exp_u)
+        or RE_ES_RECURSO_INTERP.search(resumen_sin_erronea)
+        or RE_ES_RECURSO_INTERP.search(disp_n)
+        or re.search(r"\binterpreta\s+(?:el|los|la|las)\s+articulos?\b", resumen_n)
+    ):
+        return "Recurso de Interpretación"
+
+    if es_sentencia_de_nulidad(resumen_raw, texto):
+        return "Nulidad / Nulidad de oficio"
+
+    if (
+        "avocamiento" in proc_n
+        or re.match(r"^A\d{2}-", exp_u)
+        or "solicitud de avocamiento" in resumen_n
+        or "avocamiento" in disp_n
+    ):
+        return "Avocamiento"
+
+    if (
+        "radicacion" in proc_n
+        or re.match(r"^R\d{2}-", exp_u)
+        or "radicacion" in resumen_n
+        or "radicacion" in disp_n
+    ):
+        return "Radicación"
+
+    if (
+        "competencia" in proc_n
+        or re.match(r"^CC\d", exp_u)
+        or "conflicto de competencia" in resumen_n
+        or "declara competente" in corpus_dec
+        or "se declara competente" in corpus_dec
+    ):
+        return "Conflicto de Competencia"
+
+    corpus_sin_neg = re.sub(r"\b(?:sin\s+lugar|no\s+ha(?:ber)?\s+lugar)\b", "", corpus_dec)
+    if re.search(r"\bcon\s+lugar\b|(?<!\bno\s)\bha\s+lugar\b", corpus_sin_neg):
+        return "Con Lugar"
+
+    if "manifiestamente infundad" in corpus_dec or (
+        re.search(r"\bdesestima\w*\b", corpus_dec)
+        and "inadmisib" not in corpus_dec
+        and "iandmisib" not in corpus_dec
+    ):
+        return "Manifiestamente infundado (Desestimado)"
+
+    if "inadmisib" in corpus_dec or "iandmisib" in corpus_dec:
+        return "Inadmisible"
+
+    if re.search(r"\bsin\s+lugar\b|\bno\s+ha(?:ber)?\s+lugar\b|\bimprocedente\b", corpus_dec):
+        return "Sin Lugar"
+
+    return "Otros / Doctrina general"
+
+
+def inferir_tipo_decision_por_texto(
+    tema="", extracto="", contenido_citado="", enlace="", archivo_origen=""
+):
+    """
+    Respaldo conservador para clasificar registros históricos o locales que no se
+    encuentren en la API del TSJ, usando la URL oficial, tema, extracto y cita.
+    """
+    enlace_u = str(enlace or "").upper()
+    tema_n = _norm_sin_acentos(tema)
+    ext_n = _norm_sin_acentos(extracto)
+    cit_n = _norm_sin_acentos(contenido_citado)
+    texto_n = f"{tema_n} {ext_n}".strip()
+
+    if re.search(r"-(?:RI\d|I\d{2}-)", enlace_u):
+        return "Recurso de Interpretación"
+    if re.search(r"-CC\d", enlace_u):
+        return "Conflicto de Competencia"
+
+    texto_sin_err = re.sub(r"\berronea\s+interpretacion\b", "", texto_n)
+    if RE_ES_RECURSO_INTERP.search(texto_sin_err) or RE_ES_RECURSO_INTERP.search(cit_n):
+        return "Recurso de Interpretación"
+
+    texto_sin_neg_nul = RE_NEG_NULIDAD.sub("", f"{tema_n}. {ext_n}")
+    if (
+        re.search(
+            r"\b(?:nulidad\s+absoluta|nulidad\s+de\s+oficio|decreta\s+la\s+nulidad|"
+            r"declara\s+la\s+nulidad|anula\s+el\s+fallo|anula\s+la\s+sentencia|"
+            r"anula\s+de\s+oficio|repone\s+la\s+causa)\b",
+            texto_sin_neg_nul,
+        )
+        or tema_n.startswith("nulidad")
+    ):
+        return "Nulidad / Nulidad de oficio"
+
+    if re.search(r"-A\d{2}-", enlace_u) or "avocamiento" in texto_n:
+        return "Avocamiento"
+    if re.search(r"-R\d{2}-", enlace_u) or "radicacion" in texto_n:
+        return "Radicación"
+    if "conflicto de competencia" in texto_n or "declara competente" in texto_n:
+        return "Conflicto de Competencia"
+
+    if "manifiestamente infundad" in texto_n or (
+        re.search(r"\bdesestima\w*\b", texto_n) and "inadmisib" not in texto_n
+    ):
+        return "Manifiestamente infundado (Desestimado)"
+
+    if (
+        "inadmisibilidad del recurso" in tema_n
+        or tema_n.startswith("inadmisib")
+        or re.search(r"\b(?:declara|declarar|resulta)\s+inadmisible\b", texto_n)
+    ):
+        return "Inadmisible"
+
+    if re.search(r"\bcon\s+lugar\b", re.sub(r"\bsin\s+lugar\b", "", texto_n)):
+        return "Con Lugar"
+    if re.search(r"\bsin\s+lugar\b", texto_n):
+        return "Sin Lugar"
+
+    return "Otros / Doctrina general"
+
+
 # ─── Prompt de Extracción de Máximas ─────────────────────────────────────────
 MAXIMAS_PROMPT = """Actúa como un experto en Derecho Procesal Penal venezolano.
 Estás analizando el CAPÍTULO DECISORIO de una sentencia de la Sala de Casación Penal
@@ -1023,7 +1174,7 @@ def extract_maximas(client, primary_model, fallback_model, text_chunk,
 
 # ─── Base de Datos y Seguimiento ─────────────────────────────────────────────
 def asegurar_columnas_enlace(conn):
-    """Agrega columnas de enlace oficial TSJ a `sentencias` si aún no existen."""
+    """Agrega columnas de enlace oficial TSJ y tipo de decisión a `sentencias` si aún no existen."""
     cur = conn.cursor()
     cur.execute("PRAGMA table_info(sentencias)")
     cols = {r[1] for r in cur.fetchall()}
@@ -1033,6 +1184,9 @@ def asegurar_columnas_enlace(conn):
         added = True
     if "enlace_estado" not in cols:
         cur.execute("ALTER TABLE sentencias ADD COLUMN enlace_estado TEXT DEFAULT ''")
+        added = True
+    if "tipo_decision" not in cols:
+        cur.execute("ALTER TABLE sentencias ADD COLUMN tipo_decision TEXT DEFAULT ''")
         added = True
     if added:
         conn.commit()
@@ -1054,7 +1208,8 @@ def init_db():
             ratificaciones TEXT,
             archivo_origen TEXT,
             enlace TEXT DEFAULT '',
-            enlace_estado TEXT DEFAULT ''
+            enlace_estado TEXT DEFAULT '',
+            tipo_decision TEXT DEFAULT ''
         )
     """)
     asegurar_columnas_enlace(conn)
@@ -1332,7 +1487,7 @@ def es_misma_maxima_inter_sentencia(r_nuevo, fila_existente):
     return False
 
 
-def insert_maximas(conn, maximas, archivo_origen, modo_historico=False, enlace=""):
+def insert_maximas(conn, maximas, archivo_origen, modo_historico=False, enlace="", tipo_decision=""):
     """
     Inserta o enriquece máximas en la base de datos.
     Aplica regla anti-duplicados entre sentencias distintas (diferenciando año):
@@ -1345,6 +1500,7 @@ def insert_maximas(conn, maximas, archivo_origen, modo_historico=False, enlace="
     ins = upd = dup = 0
     enlace_limpio = str(enlace or "").strip()
     estado_enlace = "ENCONTRADO" if enlace_limpio else ""
+    tipo_limpio = str(tipo_decision or "").strip()
 
     for s in maximas:
         r = limpiar_y_validar_maxima(s)
@@ -1354,7 +1510,8 @@ def insert_maximas(conn, maximas, archivo_origen, modo_historico=False, enlace="
         # ── 1) Buscar si coincide con la MISMA sentencia (mismo número, sala y año) ──
         cur.execute(
             "SELECT id, COALESCE(tema,''), extracto, contenido_citado, fecha, "
-            "COALESCE(ratificaciones,''), COALESCE(enlace,'') FROM sentencias WHERE numero=? AND sala=?",
+            "COALESCE(ratificaciones,''), COALESCE(enlace,''), COALESCE(tipo_decision,'') "
+            "FROM sentencias WHERE numero=? AND sala=?",
             (r["numero"], r["sala"]),
         )
         existentes_misma_sentencia = [
@@ -1364,17 +1521,17 @@ def insert_maximas(conn, maximas, archivo_origen, modo_historico=False, enlace="
 
         coincidente = None
         for fila in existentes_misma_sentencia:
-            fid, et, ee, ec, ef, er, _enl = fila
+            fid, et, ee, ec, ef, er, _enl, _td = fila
             if son_mismo_tema(r["tema"], r["extracto"], et, ee, r["contenido_citado"], ec):
                 coincidente = fila
                 break
 
         if coincidente is not None:
             # Enriquecer registro existente de la misma sentencia
-            rid, xt, xe, xc, xf, xr, xenl = coincidente
-            xc = xc or ""; xe = xe or ""; xf = xf or ""; xr = xr or ""; xenl = xenl or ""
+            rid, xt, xe, xc, xf, xr, xenl, xtipo = coincidente
+            xc = xc or ""; xe = xe or ""; xf = xf or ""; xr = xr or ""; xenl = xenl or ""; xtipo = xtipo or ""
             act = False
-            nt, nc, ne, nf, nr, nenl = xt, xc, xe, xf, xr, xenl
+            nt, nc, ne, nf, nr, nenl, ntipo = xt, xc, xe, xf, xr, xenl, xtipo
 
             if r["tema"] and not xt:
                 nt = r["tema"]; act = True
@@ -1390,14 +1547,17 @@ def insert_maximas(conn, maximas, archivo_origen, modo_historico=False, enlace="
                 nr = r["ratificaciones"]; act = True
             if enlace_limpio and not xenl:
                 nenl = enlace_limpio; act = True
+            if tipo_limpio and not xtipo:
+                ntipo = tipo_limpio; act = True
 
             if act:
                 cur.execute(
                     "UPDATE sentencias SET tema=?,contenido_citado=?,extracto=?,"
                     "fecha=?,ratificaciones=?,archivo_origen=?,enlace=?,"
-                    "enlace_estado=CASE WHEN ? != '' THEN 'ENCONTRADO' ELSE COALESCE(enlace_estado,'') END "
+                    "enlace_estado=CASE WHEN ? != '' THEN 'ENCONTRADO' ELSE COALESCE(enlace_estado,'') END,"
+                    "tipo_decision=? "
                     "WHERE id=?",
-                    (nt, nc, ne, nf, nr, archivo_origen, nenl, nenl, rid),
+                    (nt, nc, ne, nf, nr, archivo_origen, nenl, nenl, ntipo, rid),
                 )
                 upd += 1
             else:
@@ -1447,11 +1607,11 @@ def insert_maximas(conn, maximas, archivo_origen, modo_historico=False, enlace="
         # ── 3) Es una máxima nueva original: Insertar nuevo registro ──
         cur.execute(
             "INSERT INTO sentencias (numero,sala,fecha,tema,extracto,"
-            "contenido_citado,ratificaciones,archivo_origen,enlace,enlace_estado) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "contenido_citado,ratificaciones,archivo_origen,enlace,enlace_estado,tipo_decision) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (r["numero"], r["sala"], r["fecha"], r["tema"], r["extracto"],
              r["contenido_citado"], r["ratificaciones"], archivo_origen,
-             enlace_limpio, estado_enlace),
+             enlace_limpio, estado_enlace, tipo_limpio),
         )
         ins += 1
 
@@ -1497,14 +1657,15 @@ def export_csv(conn):
     cur = conn.cursor()
     cur.execute(
         "SELECT id,numero,sala,fecha,COALESCE(tema,''),extracto,contenido_citado,"
-        "COALESCE(ratificaciones,''),archivo_origen,COALESCE(enlace,'') FROM sentencias ORDER BY id"
+        "COALESCE(ratificaciones,''),archivo_origen,COALESCE(enlace,''),COALESCE(tipo_decision,'') "
+        "FROM sentencias ORDER BY id"
     )
     rows = cur.fetchall()
     with open(CSV_PATH, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(["ID","Número","Sala","Fecha","Tema / Punto Jurídico",
                      "Extracto (Resumen)","Contenido Citado (Textual)",
-                     "Ratificaciones / Precedentes","Archivo Origen","Enlace TSJ"])
+                     "Ratificaciones / Precedentes","Archivo Origen","Enlace TSJ","Tipo de Decisión"])
         w.writerows(rows)
     print(f"\n📊 CSV exportado: {CSV_PATH}  ({len(rows)} registros)")
     sync_csv_to_drive(CSV_PATH, quiet_if_unconfigured=True)
@@ -2112,7 +2273,8 @@ def _procesar_lote_dias(
                     sentencias_total += 1
                     continue
 
-            print(f"     ⚖️  Tipo de fallo: {categoria} (Pauta: {min_m} a {max_m} máximas)")
+            tipo_decision = determinar_tipo_decision(info, texto)
+            print(f"     ⚖️  Tipo de fallo: {categoria} · {tipo_decision} (Pauta: {min_m} a {max_m} máximas)")
 
             # Aislar el capítulo decisorio previo a la DECISIÓN / DISPOSITIVO
             texto_decisorio, nombre_cap = aislar_capitulo_decisorio(texto)
@@ -2160,7 +2322,7 @@ def _procesar_lote_dias(
                         for m in maximas:
                             m["numero"] = numero
                             m["fecha"] = fecha_str
-                        i, u, d = insert_maximas(conn, maximas, archivo_id, modo_historico=modo_historico, enlace=url)
+                        i, u, d = insert_maximas(conn, maximas, archivo_id, modo_historico=modo_historico, enlace=url, tipo_decision=tipo_decision)
                         ins_total += i
                         upd_total += u
                         dup_total += d
@@ -2206,7 +2368,7 @@ def _procesar_lote_dias(
                             for m in maximas:
                                 m["numero"] = numero
                                 m["fecha"] = fecha_str
-                            i, u, d = insert_maximas(conn, maximas, archivo_id, modo_historico=modo_historico, enlace=url)
+                            i, u, d = insert_maximas(conn, maximas, archivo_id, modo_historico=modo_historico, enlace=url, tipo_decision=tipo_decision)
                             ins_total += i
                             upd_total += u
                             dup_total += d
