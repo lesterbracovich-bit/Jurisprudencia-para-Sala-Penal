@@ -69,3 +69,25 @@ jobs:
             exit /b 1
           )
           git push || exit /b 1
+
+      - name: 4. Sincronizar copia local en Mi_proyecto_tsj
+        if: success() || failure()
+        continue-on-error: true
+        shell: cmd
+        run: |
+          set "DEST=C:\Users\Usuario\Desktop\Mi_proyecto_tsj"
+          if not exist "%DEST%" (
+            echo Carpeta destino no encontrada: "%DEST%". Se omite sincronizacion local.
+            exit /b 0
+          )
+          for %%F in (jurisprudencia_ia.db reporte_jurisprudencia.csv) do (
+            if exist "%%F" (
+              copy /Y "%%F" "%DEST%\%%F.tmp" >nul && move /Y "%DEST%\%%F.tmp" "%DEST%\%%F" >nul
+              if errorlevel 1 (
+                echo Aviso: no se pudo actualizar "%DEST%\%%F" - puede estar abierto en otro programa.
+                if exist "%DEST%\%%F.tmp" del /F /Q "%DEST%\%%F.tmp" >nul 2>&1
+              ) else (
+                echo Sincronizado localmente: "%DEST%\%%F"
+              )
+            )
+          )
