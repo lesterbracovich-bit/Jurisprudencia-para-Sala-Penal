@@ -1,5 +1,7 @@
 # Sistema Automatizado de Extracción y Consulta de Jurisprudencia del TSJ
 
+**Español** | [Read in English](README.en.md)
+
 **Plataforma LegalTech de extremo a extremo para ingesta web automatizada, extracción de máximas jurídicas con IA multi-proveedor, almacenamiento estructurado en SQLite y consulta interactiva en la nube.**
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
@@ -206,7 +208,8 @@ Jurisprudencia-para-Sala-Penal/
 ├── requirements.txt                     # Dependencias base del pipeline de extracción web
 ├── iniciar_visor.bat                    # Lanzador local en Windows para el visor Streamlit
 ├── iniciar_auditor_35.bat               # Lanzador local en Windows para la auditoría de extractos
-└── README.md                            # Documentación técnica y presentación de portafolio
+├── README.md                            # Documentación técnica y presentación de portafolio (español)
+└── README.en.md                         # Documentación técnica y presentación de portafolio (inglés)
 ```
 
 ---
