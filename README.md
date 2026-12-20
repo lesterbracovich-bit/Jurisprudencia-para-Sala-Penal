@@ -317,10 +317,13 @@ python fusionar_y_publicar.py
 
 ## Capturas de pantalla
 
-### Vista general del visor jurídico, filtros y métricas del acervo
+### Vista general del visor jurídico y buscador en tiempo real
 ![Vista general del visor de jurisprudencia TSJ](assets/visor_principal.png)
 
-### 1. Criterio de nulidad (con cadena bidireccional de ratificaciones)
+### Panel lateral de filtros, distribución por Sala y métricas del acervo
+![Panel lateral de filtros y estadísticas del visor](assets/filtros_estadisticas.png)
+
+### 1. Criterio de nulidad (tarjeta con cita textual, ratificaciones y copiado en un clic)
 **Sentencia N° 465 (02/10/2026) | Sala de Casación Penal | Tipo de fallo: Nulidad / Nulidad de oficio**
 
 Ejemplo de nulidad absoluta por vicio de inmotivación y falta de determinación precisa y circunstanciada de los hechos, mostrando la trazabilidad de precedentes (`Ratifica a` y `Ratificada por`), la cita literal, los botones de copiado rápido y el enlace oficial verificado al portal del TSJ.
@@ -347,3 +350,6 @@ Criterio reciente donde la Sala califica expresamente como fraude procesal la re
 Criterio reciente que aplica control de convencionalidad y el bloque de constitucionalidad (artículo 23 constitucional y Convención de Belém do Pará) para fijar la violencia contra la mujer como límite infranqueable para la concesión de amnistías.
 
 ![Criterio novedoso sobre límite convencional de la amnistía: Sentencia N° 636 del 16/11/2026](assets/criterio_novedoso_amnistia.png)
+
+### Flujos automatizados en GitHub Actions
+![Flujos automatizados en GitHub Actions](assets/acciones_github.png)

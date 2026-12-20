@@ -317,10 +317,13 @@ python fusionar_y_publicar.py
 
 ## Screenshots
 
-### Main Jurisprudence Viewer, Filters, and Dataset Metrics
+### Main Jurisprudence Viewer and Real-Time Search
 ![TSJ Jurisprudence Web Viewer Overview](assets/visor_principal.png)
 
-### 1. Nullity Ruling (with Bidirectional Precedent Ratification Chain)
+### Sidebar Filters, Chamber Distribution, and Dataset Metrics
+![Sidebar Filters and Dataset Statistics](assets/filtros_estadisticas.png)
+
+### 1. Nullity Ruling Card (Verbatim Quote, Ratification Chain, and One-Click Copy)
 **Ruling No. 465 (Oct 2, 2026) | Criminal Cassation Chamber | Decision Type: Nullity / Sua Sponte Nullity**
 
 Example of absolute nullity due to lack of reasoning and failure to establish proven facts in detail, highlighting bidirectional precedent tracking (`Ratifica a` and `Ratificada por`), verbatim quotation, one-click clipboard copy controls, and the verified official TSJ source link.
@@ -347,3 +350,6 @@ Recent November 2026 doctrine classifying empty "incidental" hearings used to me
 Recent November 2026 ruling applying conventionality control and constitutional supremacy (Article 23 and the Inter-American Convention of Belém do Pará) to establish violence against women as an absolute constitutional and treaty barrier against granting amnesty.
 
 ![Novel Amnesty and Conventionality Control Criterion: Ruling No. 636](assets/criterio_novedoso_amnistia.png)
+
+### Automated GitHub Actions Workflows
+![Automated GitHub Actions Workflows](assets/acciones_github.png)
