@@ -192,7 +192,7 @@ Jurisprudencia-para-Sala-Penal/
 │       ├── enlazador_tsj.yml            # Batch official TSJ URL verification (no AI keys)
 │       ├── clasificador_decisiones.yml  # Batch decision-type classification (no AI keys)
 │       └── keep_awake.yml               # 6-hour Playwright monitor for Streamlit Cloud
-├── assets/                              # Reserved directory for portfolio screenshots
+├── assets/                              # Real screenshots of the Streamlit web viewer (PNG)
 ├── visor_web.py                         # Interactive Streamlit web viewer
 ├── extractor_web.py                     # TSJ API/HTML scraper and AI maxim extractor
 ├── extractor.py                         # Local PDF and DOCX jurisprudence extractor
@@ -317,16 +317,33 @@ python fusionar_y_publicar.py
 
 ## Screenshots
 
-> Note: place the corresponding PNG images inside the `assets/` folder using the exact filenames below so they render automatically in both `README.md` and `README.en.md`.
+### Main Jurisprudence Viewer, Filters, and Dataset Metrics
+![TSJ Jurisprudence Web Viewer Overview](assets/visor_principal.png)
 
-### Main Jurisprudence Viewer and Real-Time Search
-![Main Jurisprudence Viewer](assets/visor_principal.png)
+### 1. Nullity Ruling (with Bidirectional Precedent Ratification Chain)
+**Ruling No. 465 (Oct 2, 2026) | Criminal Cassation Chamber | Decision Type: Nullity / Sua Sponte Nullity**
 
-### Sidebar Filters, Chamber Breakdown, and Dataset Metrics
-![Sidebar Filters and Metrics](assets/filtros_estadisticas.png)
+Example of absolute nullity due to lack of reasoning and failure to establish proven facts in detail, highlighting bidirectional precedent tracking (`Ratifica a` and `Ratificada por`), verbatim quotation, one-click clipboard copy controls, and the verified official TSJ source link.
 
-### Legal Maxim Card with Verbatim Quote, Ratifications, and One-Click Copy
-![Ruling Card Detail](assets/tarjeta_criterio.png)
+![Nullity Criterion: Ruling No. 465](assets/criterio_nulidad.png)
 
-### Automated GitHub Actions Workflows
-![Automated GitHub Actions Workflows](assets/acciones_github.png)
+### 2. Cassation Appeal Granted (Con Lugar)
+**Ruling No. 513 (Dec 10, 2004) | Criminal Cassation Chamber | Decision Type: Granted (Con Lugar)**
+
+Example of a criminal cassation appeal declared granted (`Con Lugar`) under Articles 331, 437, and 447(2) of Venezuela's Criminal Procedure Code (COPP), affirming that the trial-opening order is non-appealable and vacating the appellate decision.
+
+![Granted Cassation Appeal: Ruling No. 513](assets/criterio_casacion_con_lugar.png)
+
+### 3. Novel Criterion: Procedural Fraud via Simulated Trial Continuity
+**Ruling No. 668 (Nov 24, 2026) | Criminal Cassation Chamber | Decision Type: Nullity / Sua Sponte Nullity**
+
+Recent November 2026 doctrine classifying empty "incidental" hearings used to mechanically invoke Article 319 COPP as procedural fraud designed to simulate continuity and evade mandatory trial-interruption rules after a 10-day suspension (Article 320 COPP).
+
+![Novel Procedural Fraud Criterion: Ruling No. 668](assets/criterio_novedoso_fraude_procesal.png)
+
+### 4. Novel Criterion: Constitutional and Treaty Limits on Amnesty
+**Ruling No. 636 (Nov 16, 2026) | Criminal Cassation Chamber | Decision Type: Denied (Sin Lugar)**
+
+Recent November 2026 ruling applying conventionality control and constitutional supremacy (Article 23 and the Inter-American Convention of Belém do Pará) to establish violence against women as an absolute constitutional and treaty barrier against granting amnesty.
+
+![Novel Amnesty and Conventionality Control Criterion: Ruling No. 636](assets/criterio_novedoso_amnistia.png)

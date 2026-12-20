@@ -192,7 +192,7 @@ Jurisprudencia-para-Sala-Penal/
 │       ├── enlazador_tsj.yml            # Enlazado masivo de URLs oficiales TSJ (sin IA)
 │       ├── clasificador_decisiones.yml  # Clasificación masiva por tipo de fallo (sin IA)
 │       └── keep_awake.yml               # Monitor Playwright cada 6h para Streamlit Cloud
-├── assets/                              # Carpeta reservada para capturas de pantalla
+├── assets/                              # Capturas de pantalla reales del visor web (PNG)
 ├── visor_web.py                         # Aplicación web interactiva en Streamlit
 ├── extractor_web.py                     # Scraper API/HTML del TSJ y extractor de máximas con IA
 ├── extractor.py                         # Extractor local de sentencias desde archivos PDF y DOCX
@@ -317,16 +317,33 @@ python fusionar_y_publicar.py
 
 ## Capturas de pantalla
 
-> Nota: agregue las imágenes correspondientes dentro de la carpeta `assets/` respetando los nombres de archivo indicados a continuación para que se muestren automáticamente en esta sección.
+### Vista general del visor jurídico, filtros y métricas del acervo
+![Vista general del visor de jurisprudencia TSJ](assets/visor_principal.png)
 
-### Vista general del visor jurídico y buscador en tiempo real
-![Vista general del visor de jurisprudencia](assets/visor_principal.png)
+### 1. Criterio de nulidad (con cadena bidireccional de ratificaciones)
+**Sentencia N° 465 (02/10/2026) | Sala de Casación Penal | Tipo de fallo: Nulidad / Nulidad de oficio**
 
-### Panel lateral de filtros, distribución por Sala y métricas del acervo
-![Filtros y estadísticas del visor](assets/filtros_estadisticas.png)
+Ejemplo de nulidad absoluta por vicio de inmotivación y falta de determinación precisa y circunstanciada de los hechos, mostrando la trazabilidad de precedentes (`Ratifica a` y `Ratificada por`), la cita literal, los botones de copiado rápido y el enlace oficial verificado al portal del TSJ.
 
-### Tarjeta de criterio jurídico con cita textual, ratificaciones y copiado en un clic
-![Detalle de tarjeta de sentencia](assets/tarjeta_criterio.png)
+![Criterio de nulidad: Sentencia N° 465 del 02/10/2026](assets/criterio_nulidad.png)
 
-### Flujos automatizados en GitHub Actions
-![Flujos automatizados en GitHub Actions](assets/acciones_github.png)
+### 2. Recurso de casación declarado Con Lugar
+**Sentencia N° 513 (10/12/2004) | Sala de Casación Penal | Tipo de fallo: Con Lugar**
+
+Ejemplo de recurso de casación declarado con lugar por inobservancia de los artículos 331, 437 y 447 numeral 2 del COPP, ratificando la inapelabilidad del auto de apertura a juicio y ordenando la reposición de la causa.
+
+![Recurso de casación declarado Con Lugar: Sentencia N° 513 del 10/12/2004](assets/criterio_casacion_con_lugar.png)
+
+### 3. Criterio novedoso: fraude procesal por simulación de continuidad
+**Sentencia N° 668 (24/11/2026) | Sala de Casación Penal | Tipo de fallo: Nulidad / Nulidad de oficio**
+
+Criterio reciente donde la Sala califica expresamente como fraude procesal la realización de audiencias vacías bajo el rótulo de "incidencias" para simular continuidad (art. 319 COPP) y evadir la declaratoria de interrupción del juicio oral tras diez días de suspensión (art. 320 COPP).
+
+![Criterio novedoso sobre fraude procesal: Sentencia N° 668 del 24/11/2026](assets/criterio_novedoso_fraude_procesal.png)
+
+### 4. Criterio novedoso: límite constitucional y convencional de la amnistía
+**Sentencia N° 636 (16/11/2026) | Sala de Casación Penal | Tipo de fallo: Sin Lugar**
+
+Criterio reciente que aplica control de convencionalidad y el bloque de constitucionalidad (artículo 23 constitucional y Convención de Belém do Pará) para fijar la violencia contra la mujer como límite infranqueable para la concesión de amnistías.
+
+![Criterio novedoso sobre límite convencional de la amnistía: Sentencia N° 636 del 16/11/2026](assets/criterio_novedoso_amnistia.png)
