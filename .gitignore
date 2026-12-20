@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+env/
+venv/
+
+# Secretos y credenciales locales
+.env
+.env.*
+*.env
+drive.env
+Apis.txt
+.streamlit/secrets.toml
+
+# Respaldos locales de código, bases de datos y CSV
+extractor_web_backup.py
+jurisprudencia_ia_auditada.db
+jurisprudencia_ia_backup_local.db
+*_backup*.db
+*_auditada.db
+reporte_jurisprudencia_auditado.csv
+*_auditado.csv
+
+# Archivos temporales y journals de SQLite
+*.tmp
+*.tmp_merge
+*.tmp_download
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Logs, comprimidos, caché e insumos locales
+*.log
+Logs*/
+*.zip
+scratch/
+.cache_tsj_2026/
+Documentos_Jurisprudencia/
+# objetivos_gemini35.json  # Descomentar si no desea versionarlo
+
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
